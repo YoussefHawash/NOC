@@ -8,6 +8,7 @@ to build on top.
 - **[ARCHITECTURE.md](./ARCHITECTURE.md)** — how it works and why
 - **[CLAUDE.md](./CLAUDE.md)** — design guidelines and working agreement
 - **[docs/adding-a-feature.md](./docs/adding-a-feature.md)** — the 10-minute walkthrough
+- **[docs/postgresql.md](./docs/postgresql.md)** — PostgreSQL and Prisma setup
 
 ## What's included
 
@@ -20,6 +21,8 @@ to build on top.
   intervals and thresholds render automatically from its manifest, with
   server-side validation, AES-256-GCM encryption for secrets, environment
   overrides and an audit log.
+- **PostgreSQL + Prisma** — production persistence for settings, inventory,
+  monitoring configuration and audit history, with JSON storage as the local fallback.
 - **shadcn/ui + Tailwind v4** design system, dark by default, light supported.
 
 ## Quick start
@@ -72,4 +75,7 @@ packages/db      persistence contracts, storage, encryption
 | `pnpm dev` | run API + web together |
 | `pnpm typecheck` | typecheck every workspace |
 | `pnpm build` | production build of the SPA |
+| `pnpm db:deploy` | apply committed Prisma migrations |
+| `pnpm db:migrate -- --name change` | create a development migration |
+| `pnpm db:studio` | inspect the configured PostgreSQL database |
 | `node scripts/hash-password.mjs 'pw'` | hash a superadmin password for production |

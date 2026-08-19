@@ -6,7 +6,7 @@
   "type": "module",
   "packageManager": "pnpm@10.24.0",
   "engines": {
-    "node": ">=20.11",
+    "node": ">=20.19",
     "pnpm": ">=10"
   },
   "scripts": {
@@ -17,7 +17,12 @@
     "start": "pnpm --filter @noc/server start",
     "typecheck": "pnpm -r typecheck",
     "lint": "pnpm -r --if-present lint",
-    "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules apps/web/dist"
+    "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules apps/web/dist packages/db/generated",
+    "db:generate": "pnpm --filter @noc/db prisma:generate",
+    "db:migrate": "pnpm --filter @noc/db prisma:migrate",
+    "db:deploy": "pnpm --filter @noc/db prisma:deploy",
+    "db:studio": "pnpm --filter @noc/db prisma:studio",
+    "postinstall": "pnpm db:generate"
   },
   "devDependencies": {
     "concurrently": "^9.1.0",
@@ -25,7 +30,9 @@
   },
   "pnpm": {
     "onlyBuiltDependencies": [
-      "esbuild"
+      "@prisma/engines",
+      "esbuild",
+      "prisma"
     ]
   }
 }

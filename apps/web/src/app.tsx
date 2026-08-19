@@ -18,6 +18,7 @@ import { FeaturePlaceholder } from '@/pages/feature-placeholder';
 import { NotFoundPage } from '@/pages/not-found';
 import { UcmPage } from '@/pages/ucm';
 import { ExtensionsPage } from '@/pages/extensions';
+import { VoiceQualityPage } from '@/pages/voice-quality';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -67,6 +68,7 @@ export function App() {
                   <Route path="/tunnel-watchdog" element={<TunnelWatchdogPage />} />
                   <Route path="/ucm" element={<UcmPage />} />
                   <Route path="/extensions" element={<ExtensionsPage />} />
+                  <Route path="/voice-quality" element={<VoiceQualityPage />} />
                   <Route path="/snmp" element={<SnmpMonitoringPage />} />
                   <Route path="/snmp/:deviceId" element={<SnmpDevicePage />} />
                   <Route path="/topology" element={<FeaturePlaceholder featureId="topology" />} />

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronRight, Loader2, Search, ShieldAlert } from 'lucide-react';
+import { Bell, Blocks, Cable, ChevronRight, Loader2, PanelLeft, Search, ServerCog, ShieldAlert } from 'lucide-react';
 import { FEATURE_CATEGORIES, type FeatureCategory } from '@noc/shared';
 import { PageHeader } from '@/components/layout/page-header';
 import { Input } from '@/components/ui/input';
@@ -19,6 +19,13 @@ import { useAuth } from '@/lib/auth';
 import { useFeatures } from '@/lib/features';
 import { FeatureSettingsCard } from './feature-settings-card';
 import { SidebarLayoutEditor } from './sidebar-layout-editor';
+
+const CATEGORY_ICONS: Record<FeatureCategory, typeof ServerCog> = {
+  platform: ServerCog,
+  monitoring: Blocks,
+  integrations: Cable,
+  notifications: Bell,
+};
 
 /**
  * Every feature's configuration lives here, grouped by category and driven
@@ -118,15 +125,35 @@ export function SettingsPage() {
           description="The settings service is unavailable. Check that the API server is running and try again."
         />
       ) : (
-        <Tabs value={activeCategory} onValueChange={setActiveCategory}>
-          <TabsList className="h-auto max-w-full justify-start overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {FEATURE_CATEGORIES.map((category) => (
-              <TabsTrigger key={category.id} value={category.id}>
-                {category.label}
+        <Tabs value={activeCategory} onValueChange={setActiveCategory} className="gap-4">
+          <div className="overflow-x-auto rounded-xl border bg-card p-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <TabsList
+              aria-label="Settings sections"
+              className="h-11 min-w-max w-full justify-start gap-1 bg-transparent p-0"
+            >
+              {FEATURE_CATEGORIES.map((category) => {
+                const CategoryIcon = CATEGORY_ICONS[category.id];
+
+                return (
+                  <TabsTrigger
+                    key={category.id}
+                    value={category.id}
+                    className="h-11 flex-none justify-start rounded-lg px-4 text-muted-foreground shadow-none data-[state=active]:bg-accent data-[state=active]:text-accent-foreground data-[state=active]:shadow-none sm:flex-1"
+                  >
+                    <CategoryIcon aria-hidden="true" />
+                    {category.label}
+                  </TabsTrigger>
+                );
+              })}
+              <TabsTrigger
+                value="layout"
+                className="h-11 flex-none justify-start rounded-lg px-4 text-muted-foreground shadow-none data-[state=active]:bg-accent data-[state=active]:text-accent-foreground data-[state=active]:shadow-none sm:flex-1"
+              >
+                <PanelLeft aria-hidden="true" />
+                Layout
               </TabsTrigger>
-            ))}
-            <TabsTrigger value="layout">Layout</TabsTrigger>
-          </TabsList>
+            </TabsList>
+          </div>
 
           <TabsContent value="layout" className="space-y-5">
             {data ? (

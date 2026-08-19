@@ -292,6 +292,32 @@ export class SettingsService {
           values[key] = str;
           break;
         }
+        case 'image': {
+          const str = String(incoming);
+          const match = /^data:(image\/(?:png|jpeg|webp));base64,([a-zA-Z0-9+/]+={0,2})$/.exec(str);
+          if (!match?.[1] || !match[2]) {
+            details[key] = `${field.label} must be a PNG, JPEG or WebP image`;
+            break;
+          }
+          const bytes = Buffer.from(match[2], 'base64');
+          if (field.maxBytes !== undefined && bytes.length > field.maxBytes) {
+            details[key] = `${field.label} must be smaller than ${Math.round(field.maxBytes / 1024)} KB`;
+            break;
+          }
+          const isPng = bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+          const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+          const isWebp = bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP';
+          if (
+            (match[1] === 'image/png' && !isPng) ||
+            (match[1] === 'image/jpeg' && !isJpeg) ||
+            (match[1] === 'image/webp' && !isWebp)
+          ) {
+            details[key] = `${field.label} content does not match its file type`;
+            break;
+          }
+          values[key] = str;
+          break;
+        }
         case 'secret': {
           values[key] = encryptSecret(String(incoming), this.encryptionKey);
           break;

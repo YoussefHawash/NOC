@@ -16,7 +16,7 @@ API server (Node + Express)
    |                    \
    |                     \--> Microsoft Entra ID  (OIDC, auth-code + PKCE)
    v
-Storage (@noc/db)  ->  settings.json + audit.log today, Postgres tomorrow
+Storage (@noc/db)  ->  PostgreSQL/Prisma in production, JSON fallback locally
    ^
    |
 Collectors / integrations (SNMP, ICMP, telemetry push) — to be built
@@ -194,17 +194,16 @@ interface SettingsRepository {
 }
 ```
 
-Shipping default: `JsonFileSettingsRepository` — one atomically-written JSON file
-with serialized writes, plus `JsonlAuditRepository` for an append-only audit log
-of every configuration change (actor, timestamp, feature, **keys only** — never
-values).
+Shipping default: the atomically-written JSON repositories, which keep local
+development zero-setup. When `DATABASE_URL` is set, the API selects the Prisma
+repositories for settings, audit events, branches, tunnels, UCM appliances and
+SNMP records. The same repository interfaces serve both backends, so feature
+code does not know which storage engine is active.
 
-**When to move to Postgres:** before running a second server replica, or as soon
-as you store real device inventory and time-series data. Implement
-`PostgresSettingsRepository` against the same interface and swap the two lines in
-`apps/server/src/index.ts`. Nothing else changes. For telemetry, add a
-TimescaleDB (or equivalent) repository rather than forcing metrics into the
-settings store.
+Apply committed migrations with `pnpm db:deploy` before starting a PostgreSQL-
+backed deployment. Uploaded MIB sources remain under `DATA_DIR/mibs` because the
+parser requires files. For high-volume telemetry, add TimescaleDB tables rather
+than forcing measurements into the configuration models.
 
 ---
 

@@ -1,5 +1,7 @@
-import { Lock } from 'lucide-react';
+import { useRef, useState, type ChangeEvent } from 'react';
+import { ImagePlus, Lock, Trash2 } from 'lucide-react';
 import type { SecretPlaceholder, SettingField, SettingValue } from '@noc/shared';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
@@ -15,6 +17,105 @@ import { Badge } from '@/components/ui/badge';
 
 export function isSecretPlaceholder(value: unknown): value is SecretPlaceholder {
   return typeof value === 'object' && value !== null && '__secret' in value;
+}
+
+function ImageSettingControl({
+  id,
+  field,
+  value,
+  locked,
+  describedBy,
+  onChange,
+}: {
+  id: string;
+  field: SettingField;
+  value: SettingValue | SecretPlaceholder;
+  locked: boolean;
+  describedBy?: string;
+  onChange: (next: SettingValue) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const preview = typeof value === 'string' && value.startsWith('data:image/') ? value : null;
+  const maxBytes = field.maxBytes ?? 256 * 1024;
+  const errorId = `${id}-upload-error`;
+
+  async function choose(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setLocalError(null);
+
+    if (field.accept && !field.accept.includes(file.type)) {
+      setLocalError('Choose a PNG, JPEG or WebP image.');
+      event.target.value = '';
+      return;
+    }
+    if (file.size > maxBytes) {
+      setLocalError(`Choose an image smaller than ${Math.round(maxBytes / 1024)} KB.`);
+      event.target.value = '';
+      return;
+    }
+
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () =>
+        typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Could not read image'));
+      reader.onerror = () => reject(reader.error ?? new Error('Could not read image'));
+      reader.readAsDataURL(file);
+    }).catch(() => null);
+
+    if (!dataUrl) {
+      setLocalError('The image could not be read. Choose another file.');
+    } else {
+      onChange(dataUrl);
+    }
+    event.target.value = '';
+  }
+
+  const inputDescribedBy = [describedBy, localError ? errorId : null].filter(Boolean).join(' ') || undefined;
+
+  return (
+    <div className="flex flex-col gap-3 rounded-lg border bg-muted/20 p-3 sm:flex-row sm:items-center">
+      <div className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-lg border bg-background">
+        {preview ? (
+          <img src={preview} alt="Organization logo preview" className="size-full object-contain p-1.5" />
+        ) : (
+          <ImagePlus className="size-5 text-muted-foreground" aria-hidden="true" />
+        )}
+      </div>
+
+      <div className="min-w-0 flex-1 space-y-2">
+        <input
+          ref={input}
+          id={id}
+          type="file"
+          accept={field.accept?.join(',')}
+          disabled={locked}
+          className="sr-only"
+          aria-describedby={inputDescribedBy}
+          onChange={(event) => void choose(event)}
+        />
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" variant="outline" disabled={locked} onClick={() => input.current?.click()}>
+            <ImagePlus />
+            {preview ? 'Replace logo' : 'Choose logo'}
+          </Button>
+          {preview ? (
+            <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => onChange(null)}>
+              <Trash2 />
+              Remove
+            </Button>
+          ) : null}
+        </div>
+        <p className="text-xs text-muted-foreground">PNG, JPEG or WebP · up to {Math.round(maxBytes / 1024)} KB</p>
+        {localError ? (
+          <p id={errorId} role="alert" className="text-xs text-destructive">
+            {localError}
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -94,6 +195,18 @@ export function SettingFieldControl({
           </div>
         );
       }
+
+      case 'image':
+        return (
+          <ImageSettingControl
+            id={id}
+            field={field}
+            value={value}
+            locked={locked}
+            describedBy={describedBy}
+            onChange={onChange}
+          />
+        );
 
       case 'number':
       case 'duration':

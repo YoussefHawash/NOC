@@ -1,0 +1,101 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model SettingFeature {
+  id        String   @id
+  enabled   Boolean
+  values    Json
+  updatedAt DateTime @updatedAt
+  updatedBy String?
+
+  @@map("settings_features")
+}
+
+model BranchRecord {
+  id        String   @id
+  name      String
+  data      Json
+  updatedAt DateTime @updatedAt
+
+  @@map("branches")
+}
+
+model TunnelRecord {
+  id        String   @id
+  name      String
+  data      Json
+  updatedAt DateTime @updatedAt
+
+  @@map("tunnels")
+}
+
+model TunnelHistoryBucket {
+  tunnelId       String
+  startedAt      DateTime
+  upChecks       Int      @default(0)
+  degradedChecks Int      @default(0)
+  downChecks     Int      @default(0)
+  unknownChecks  Int      @default(0)
+  latencyTotalMs Int      @default(0)
+  latencyChecks  Int      @default(0)
+  maxLatencyMs   Int?
+
+  @@id([tunnelId, startedAt])
+  @@index([startedAt])
+  @@map("tunnel_history_buckets")
+}
+
+model UcmApplianceRecord {
+  id        String   @id
+  name      String
+  data      Json
+  updatedAt DateTime @updatedAt
+
+  @@map("ucm_appliances")
+}
+
+model VoiceQualityCallRecord {
+  id        String   @id
+  startedAt DateTime
+  data      Json
+  updatedAt DateTime @updatedAt
+
+  @@index([startedAt])
+  @@map("voice_quality_calls")
+}
+
+model SnmpDeviceRecord {
+  id        String   @id
+  name      String
+  data      Json
+  updatedAt DateTime @updatedAt
+
+  @@map("snmp_devices")
+}
+
+model SnmpMibModuleRecord {
+  id         String   @id
+  name       String
+  data       Json
+  uploadedAt DateTime
+
+  @@map("snmp_mib_modules")
+}
+
+model AuditLog {
+  id     BigInt   @id @default(autoincrement())
+  at     DateTime
+  actor  String
+  action String
+  target String
+  detail Json?
+
+  @@index([at])
+  @@map("audit_log")
+}

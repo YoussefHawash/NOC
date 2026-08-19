@@ -29,6 +29,7 @@ import type {
   UcmApplianceInput,
   UcmApplianceStatus,
   UcmFleetResponse,
+  VoiceQualityResponse,
 } from '@noc/shared';
 
 /**
@@ -169,6 +170,15 @@ export const api = {
 
   pollUcm: (id: string) =>
     request<{ status: UcmApplianceStatus }>(`/ucm/appliances/${id}/poll`, { method: 'POST' }),
+
+  voiceQuality: (params: URLSearchParams) =>
+    request<VoiceQualityResponse>(`/voice-quality?${params.toString()}`),
+
+  voiceQualityExport: async (params: URLSearchParams) => {
+    const response = await fetch(`/api/voice-quality/export?${params.toString()}`, { credentials: 'include' });
+    if (!response.ok) throw new Error('Could not export voice-quality calls');
+    return response.blob();
+  },
 
   pingHost: (host: string) =>
     request<{ result: PingResult }>('/diagnostics/ping', {

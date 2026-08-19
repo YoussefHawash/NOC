@@ -10,6 +10,7 @@ import type {
   TunnelHistoryState,
   TunnelWatchdog,
   UcmAppliance,
+  VoiceQualityCall,
 } from '@noc/shared';
 
 /**
@@ -78,6 +79,13 @@ export interface UcmRepository {
   get(id: string): Promise<UcmApplianceRecord | null>;
   put(appliance: UcmApplianceRecord): Promise<UcmApplianceRecord>;
   delete(id: string): Promise<boolean>;
+}
+
+export interface VoiceQualityRepository {
+  init(): Promise<void>;
+  list(since: string, until: string): Promise<VoiceQualityCall[]>;
+  upsertMany(calls: VoiceQualityCall[]): Promise<number>;
+  prune(before: string): Promise<number>;
 }
 
 /**

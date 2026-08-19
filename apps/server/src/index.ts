@@ -4,7 +4,9 @@ import {
   JsonFileSnmpRepository,
   JsonFileTunnelWatchdogRepository,
   JsonFileUcmRepository,
+  JsonFileVoiceQualityRepository,
   JsonlAuditRepository,
+  createPostgresRepositories,
   parseEncryptionKey,
 } from '@noc/db';
 import { assertProductionSafety, entraConfigured, env, localLoginEnabled } from './config/env.js';
@@ -18,18 +20,34 @@ import { UcmService } from './ucm/service.js';
 async function main(): Promise<void> {
   assertProductionSafety();
 
-  const settingsRepo = new JsonFileSettingsRepository(env.DATA_DIR);
-  const branchesRepo = new JsonFileBranchRepository(env.DATA_DIR);
-  const snmpRepo = new JsonFileSnmpRepository(env.DATA_DIR);
-  const watchdogRepo = new JsonFileTunnelWatchdogRepository(env.DATA_DIR);
-  const ucmRepo = new JsonFileUcmRepository(env.DATA_DIR);
-  const auditRepo = new JsonlAuditRepository(env.DATA_DIR);
+  const repositories = env.DATABASE_URL
+    ? createPostgresRepositories(env.DATABASE_URL, env.DATA_DIR)
+    : {
+        settings: new JsonFileSettingsRepository(env.DATA_DIR),
+        branches: new JsonFileBranchRepository(env.DATA_DIR),
+        snmp: new JsonFileSnmpRepository(env.DATA_DIR),
+        watchdog: new JsonFileTunnelWatchdogRepository(env.DATA_DIR),
+        ucm: new JsonFileUcmRepository(env.DATA_DIR),
+        voiceQuality: new JsonFileVoiceQualityRepository(env.DATA_DIR),
+        audit: new JsonlAuditRepository(env.DATA_DIR),
+        disconnect: async () => undefined,
+      };
+  const {
+    settings: settingsRepo,
+    branches: branchesRepo,
+    snmp: snmpRepo,
+    watchdog: watchdogRepo,
+    ucm: ucmRepo,
+    voiceQuality: voiceQualityRepo,
+    audit: auditRepo,
+  } = repositories;
   await Promise.all([
     settingsRepo.init(),
     branchesRepo.init(),
     snmpRepo.init(),
     watchdogRepo.init(),
     ucmRepo.init(),
+    voiceQualityRepo.init(),
     auditRepo.init(),
   ]);
 
@@ -40,7 +58,7 @@ async function main(): Promise<void> {
   const ucm = new UcmService(ucmRepo, settings, auditRepo, encryptionKey, watchdog);
   await Promise.all([snmp.init(), watchdog.init(), ucm.init()]);
 
-  const app = createApp(settings, branchesRepo, snmp, watchdog, ucm);
+  const app = createApp(settings, branchesRepo, snmp, watchdog, ucm, voiceQualityRepo);
 
   const server = app.listen(env.PORT, () => {
     logger.info(
@@ -51,6 +69,7 @@ async function main(): Promise<void> {
         localLoginEnabled,
         webOrigin: env.WEB_ORIGIN,
         dataDir: env.DATA_DIR,
+        storage: env.DATABASE_URL ? 'postgresql' : 'json',
       },
       `NOC API listening on http://localhost:${env.PORT}`,
     );
@@ -70,7 +89,9 @@ async function main(): Promise<void> {
     snmp.stop();
     watchdog.stop();
     ucm.stop();
-    server.close(() => process.exit(0));
+    server.close(() => {
+      void repositories.disconnect().finally(() => process.exit(0));
+    });
     // Don't hang forever on a stuck connection.
     setTimeout(() => process.exit(1), 10_000).unref();
   };

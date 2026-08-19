@@ -15,11 +15,12 @@ import { createSnmpRouter } from './snmp/routes.js';
 import { createTunnelWatchdogRouter } from './tunnel-watchdog/routes.js';
 import { createUcmRouter } from './ucm/routes.js';
 import { errorHandler, notFound } from './middleware/error.js';
-import type { BranchRepository } from '@noc/db';
+import type { BranchRepository, VoiceQualityRepository } from '@noc/db';
 import type { SnmpService } from './snmp/service.js';
 import type { TunnelWatchdogService } from './tunnel-watchdog/service.js';
 import type { SettingsService } from './settings/service.js';
 import type { UcmService } from './ucm/service.js';
+import { createVoiceQualityRouter } from './voice-quality/routes.js';
 
 export function createApp(
   settings: SettingsService,
@@ -27,6 +28,7 @@ export function createApp(
   snmp: SnmpService,
   watchdog: TunnelWatchdogService,
   ucm: UcmService,
+  voiceQuality: VoiceQualityRepository,
 ): Express {
   const app = express();
 
@@ -57,6 +59,7 @@ export function createApp(
   api.use('/snmp', createSnmpRouter(snmp));
   api.use('/tunnel-watchdog', createTunnelWatchdogRouter(settings, watchdog));
   api.use('/ucm', createUcmRouter(settings, ucm));
+  api.use('/voice-quality', createVoiceQualityRouter(settings, voiceQuality));
   mountFeatureRouters(api, settings);
 
   app.use('/api', api);

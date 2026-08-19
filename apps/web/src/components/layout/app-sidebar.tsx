@@ -48,6 +48,7 @@ export function AppSidebar() {
   const portalName = (platform?.['portalName'] as string) || 'NOC Portal';
   const organization = (platform?.['organizationName'] as string) || '';
   const environment = (platform?.['environment'] as string) || 'production';
+  const logo = typeof platform?.['logo'] === 'string' ? platform['logo'] : '';
 
   const sections = buildNav(data?.state, user?.role, hasRole, data?.layout);
   const orderedSections = data?.layout.sections ?? NAV_SECTIONS;
@@ -65,9 +66,17 @@ export function AppSidebar() {
               <SidebarMenuItem>
                 <SidebarMenuButton size="lg" asChild>
                   <Link to="/">
-                    <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
-                      <Icon name="Activity" className="size-4" />
-                    </div>
+                    {logo ? (
+                      <img
+                        src={logo}
+                        alt=""
+                        className="aspect-square size-8 rounded-lg border bg-background object-contain p-1"
+                      />
+                    ) : (
+                      <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
+                        <Icon name="Activity" className="size-4" />
+                      </div>
+                    )}
                     <div className="grid flex-1 text-left leading-tight">
                       <span className="truncate font-semibold">{portalName}</span>
                       <span className="truncate text-xs text-muted-foreground">

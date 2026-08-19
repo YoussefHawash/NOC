@@ -4,4 +4,6 @@ packages:
 
 # Native/binary packages allowed to run install scripts (pnpm blocks these by default).
 onlyBuiltDependencies:
+  - '@prisma/engines'
   - esbuild
+  - prisma

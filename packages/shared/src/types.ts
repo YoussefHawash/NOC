@@ -67,6 +67,7 @@ export type SettingFieldType =
   | 'number'
   | 'boolean'
   | 'select'
+  | 'image'
   | 'duration'; // seconds, rendered with a unit hint
 
 export interface SettingOption {
@@ -86,6 +87,9 @@ export interface SettingField {
   /** Numeric / duration bounds, enforced server-side. */
   min?: number;
   max?: number;
+  /** Upload constraints for image fields, enforced by both client and server. */
+  accept?: string[];
+  maxBytes?: number;
   /** Group fields visually inside a feature's settings card. */
   group?: string;
   /**
@@ -209,6 +213,86 @@ export interface BranchInput {
 export interface BranchesResponse {
   branches: Branch[];
   source: 'manual' | 'api' | 'unconfigured';
+}
+
+/* ------------------------------------------------------------------ */
+/* Voice quality                                                       */
+/* ------------------------------------------------------------------ */
+
+export type VoiceCallDirection = 'inbound' | 'outbound' | 'internal' | 'unknown';
+export type VoiceCallDisposition = 'answered' | 'missed' | 'busy' | 'failed' | 'unknown';
+export type VoiceQualityGrade = 'excellent' | 'good' | 'fair' | 'poor' | 'unrated';
+
+/** One completed call and the media measurements reported by its source. */
+export interface VoiceQualityCall {
+  id: string;
+  externalId: string | null;
+  startedAt: string;
+  endedAt: string | null;
+  durationSeconds: number;
+  direction: VoiceCallDirection;
+  disposition: VoiceCallDisposition;
+  caller: string;
+  callee: string;
+  branchId: string | null;
+  ucmId: string | null;
+  codec: string | null;
+  mosLq: number | null;
+  jitterMs: number | null;
+  packetLossPercent: number | null;
+  latencyMs: number | null;
+  grade: VoiceQualityGrade;
+  source: string;
+  receivedAt: string;
+}
+
+export interface VoiceQualityCallInput {
+  id?: string;
+  externalId?: string | null;
+  startedAt: string;
+  endedAt?: string | null;
+  durationSeconds: number;
+  direction?: VoiceCallDirection;
+  disposition?: VoiceCallDisposition;
+  caller: string;
+  callee: string;
+  branchId?: string | null;
+  ucmId?: string | null;
+  codec?: string | null;
+  mosLq?: number | null;
+  jitterMs?: number | null;
+  packetLossPercent?: number | null;
+  latencyMs?: number | null;
+  source?: string;
+}
+
+export interface VoiceQualityTrendPoint {
+  startedAt: string;
+  averageMos: number | null;
+  ratedCalls: number;
+  totalCalls: number;
+}
+
+export interface VoiceQualitySummary {
+  totalCalls: number;
+  ratedCalls: number;
+  averageMos: number | null;
+  poorCalls: number;
+  unratedCalls: number;
+  distribution: Record<VoiceQualityGrade, number>;
+  codecs: Array<{ codec: string; calls: number; averageMos: number | null }>;
+  branches: Array<{ branchId: string | null; calls: number; averageMos: number | null }>;
+  trend: VoiceQualityTrendPoint[];
+  worstCalls: VoiceQualityCall[];
+}
+
+export interface VoiceQualityResponse {
+  calls: VoiceQualityCall[];
+  summary: VoiceQualitySummary;
+  total: number;
+  page: number;
+  pageSize: number;
+  thresholds: { poor: number; fair: number; good: number };
 }
 
 /* ------------------------------------------------------------------ */
