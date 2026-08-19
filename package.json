@@ -1,0 +1,31 @@
+{
+  "name": "noc-portal",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Network Operations Center portal \u2014 multi-branch, multi-device monitoring",
+  "type": "module",
+  "packageManager": "pnpm@10.24.0",
+  "engines": {
+    "node": ">=20.11",
+    "pnpm": ">=10"
+  },
+  "scripts": {
+    "dev": "concurrently -n server,web -c cyan,magenta \"pnpm dev:server\" \"pnpm dev:web\"",
+    "dev:server": "pnpm --filter @noc/server dev",
+    "dev:web": "pnpm --filter @noc/web dev",
+    "build": "pnpm --filter @noc/web build",
+    "start": "pnpm --filter @noc/server start",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "pnpm -r --if-present lint",
+    "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules apps/web/dist"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0",
+    "typescript": "^5.7.2"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}
