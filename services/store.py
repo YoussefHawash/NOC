@@ -5,6 +5,7 @@ import json
 import os
 import socket
 import tempfile
+import threading
 import time
 import uuid
 from abc import ABC, abstractmethod
@@ -82,9 +83,19 @@ class PostgresStore(Store):
                 "PostgreSQL mode needs psycopg. Run: pip install -r services/requirements.txt"
             ) from error
         self._connection = psycopg.connect(database_url, autocommit=True, row_factory=dict_row)
+        # asyncio.to_thread() may dispatch several service operations at once.
+        # Psycopg cursors on one connection share transaction state, so every
+        # use of this connection must be serialized as one critical section.
+        self._db_lock = threading.RLock()
+
+    @contextmanager
+    def _cursor(self) -> Iterator[object]:
+        with self._db_lock:
+            with self._connection.cursor() as cursor:
+                yield cursor
 
     def sync(self, specs: tuple[ServiceSpec, ...]) -> None:
-        with self._connection.cursor() as cursor:
+        with self._cursor() as cursor:
             for spec in specs:
                 cursor.execute(
                     '''
@@ -110,7 +121,7 @@ class PostgresStore(Store):
                 )
 
     def services(self) -> list[dict[str, object]]:
-        with self._connection.cursor() as cursor:
+        with self._cursor() as cursor:
             cursor.execute(
                 'SELECT id, enabled, "executionMode", "intervalSeconds", "timeoutSeconds", "nextRunAt" '
                 'FROM service_definitions ORDER BY id'
@@ -118,7 +129,7 @@ class PostgresStore(Store):
             return list(cursor.fetchall())
 
     def heartbeat(self, service_id: str) -> None:
-        with self._connection.cursor() as cursor:
+        with self._cursor() as cursor:
             cursor.execute(
                 '''UPDATE service_definitions
                    SET "lastHeartbeatAt" = NOW(),
@@ -132,30 +143,31 @@ class PostgresStore(Store):
             )
 
     def claim_commands(self) -> list[dict[str, str]]:
-        with self._connection.transaction():
-            with self._connection.cursor() as cursor:
-                cursor.execute(
-                    '''
-                    SELECT command.id, command."serviceId"
-                    FROM service_commands command
-                    JOIN service_definitions service ON service.id = command."serviceId"
-                    WHERE command.status = 'pending' AND service.enabled = true
-                    ORDER BY command."requestedAt"
-                    FOR UPDATE OF command SKIP LOCKED
-                    '''
-                )
-                commands = list(cursor.fetchall())
-                if commands:
+        with self._db_lock:
+            with self._connection.transaction():
+                with self._connection.cursor() as cursor:
                     cursor.execute(
-                        'UPDATE service_commands SET status = \'claimed\', "claimedAt" = NOW() '
-                        'WHERE id = ANY(%s)',
-                        ([command["id"] for command in commands],),
+                        '''
+                        SELECT command.id, command."serviceId"
+                        FROM service_commands command
+                        JOIN service_definitions service ON service.id = command."serviceId"
+                        WHERE command.status = 'pending' AND service.enabled = true
+                        ORDER BY command."requestedAt"
+                        FOR UPDATE OF command SKIP LOCKED
+                        '''
                     )
-                return commands
+                    commands = list(cursor.fetchall())
+                    if commands:
+                        cursor.execute(
+                            'UPDATE service_commands SET status = \'claimed\', "claimedAt" = NOW() '
+                            'WHERE id = ANY(%s)',
+                            ([command["id"] for command in commands],),
+                        )
+                    return commands
 
     def start_run(self, service_id: str, trigger: str) -> str:
         run_id = str(uuid.uuid4())
-        with self._connection.cursor() as cursor:
+        with self._cursor() as cursor:
             cursor.execute(
                 '''INSERT INTO service_runs
                    (id, "serviceId", trigger, status, "startedAt")
@@ -182,40 +194,47 @@ class PostgresStore(Store):
     ) -> None:
         status = "failed" if error else "succeeded"
         duration_ms = round((time.monotonic() - started_at) * 1000)
-        with self._connection.transaction():
-            with self._connection.cursor() as cursor:
-                cursor.execute(
-                    '''UPDATE service_runs SET status = %s, "finishedAt" = NOW(),
-                       "durationMs" = %s, result = %s::jsonb, error = %s WHERE id = %s''',
-                    (status, duration_ms, json.dumps(result) if result is not None else None, error, run_id),
-                )
-                cursor.execute(
-                    '''UPDATE service_definitions SET status = %s, "lastFinishedAt" = NOW(),
-                       "nextRunAt" = CASE WHEN "executionMode" = 'scheduled'
-                         THEN NOW() + (%s * INTERVAL '1 second') ELSE NULL END,
-                       "lastResult" = %s::jsonb,
-                       "lastError" = %s WHERE id = %s''',
-                    (
-                        status,
-                        interval_seconds,
-                        json.dumps(result) if result is not None else None,
-                        error,
-                        service_id,
-                    ),
-                )
-                if command_id:
+        with self._db_lock:
+            with self._connection.transaction():
+                with self._connection.cursor() as cursor:
                     cursor.execute(
-                        '''UPDATE service_commands SET status = 'completed', "completedAt" = NOW()
-                           WHERE id = %s''',
-                        (command_id,),
+                        '''UPDATE service_runs SET status = %s, "finishedAt" = NOW(),
+                           "durationMs" = %s, result = %s::jsonb, error = %s WHERE id = %s''',
+                        (
+                            status,
+                            duration_ms,
+                            json.dumps(result) if result is not None else None,
+                            error,
+                            run_id,
+                        ),
                     )
-                cursor.execute(
-                    '''DELETE FROM service_runs WHERE id IN (
-                         SELECT id FROM service_runs WHERE "serviceId" = %s
-                         ORDER BY "startedAt" DESC OFFSET 100
-                       )''',
-                    (service_id,),
-                )
+                    cursor.execute(
+                        '''UPDATE service_definitions SET status = %s, "lastFinishedAt" = NOW(),
+                           "nextRunAt" = CASE WHEN "executionMode" = 'scheduled'
+                             THEN NOW() + (%s * INTERVAL '1 second') ELSE NULL END,
+                           "lastResult" = %s::jsonb,
+                           "lastError" = %s WHERE id = %s''',
+                        (
+                            status,
+                            interval_seconds,
+                            json.dumps(result) if result is not None else None,
+                            error,
+                            service_id,
+                        ),
+                    )
+                    if command_id:
+                        cursor.execute(
+                            '''UPDATE service_commands SET status = 'completed', "completedAt" = NOW()
+                               WHERE id = %s''',
+                            (command_id,),
+                        )
+                    cursor.execute(
+                        '''DELETE FROM service_runs WHERE id IN (
+                             SELECT id FROM service_runs WHERE "serviceId" = %s
+                             ORDER BY "startedAt" DESC OFFSET 100
+                           )''',
+                        (service_id,),
+                    )
 
     def inventory_counts(self) -> dict[str, int]:
         tables = {
@@ -225,14 +244,14 @@ class PostgresStore(Store):
             "snmpDevices": "snmp_devices",
         }
         counts: dict[str, int] = {}
-        with self._connection.cursor() as cursor:
+        with self._cursor() as cursor:
             for key, table in tables.items():
                 cursor.execute(f'SELECT COUNT(*) AS count FROM "{table}"')
                 counts[key] = int(cursor.fetchone()["count"])
         return counts
 
     def collector_freshness(self) -> dict[str, object]:
-        with self._connection.cursor() as cursor:
+        with self._cursor() as cursor:
             cursor.execute(
                 '''SELECT namespace, MAX(at) AS "latestAt", COUNT(*) AS subjects
                    FROM collector_snapshots GROUP BY namespace ORDER BY namespace'''
@@ -248,7 +267,7 @@ class PostgresStore(Store):
         return {"collectors": collectors, "collectorCount": len(collectors)}
 
     def database_health(self) -> dict[str, object]:
-        with self._connection.cursor() as cursor:
+        with self._cursor() as cursor:
             cursor.execute("SELECT NOW() AS now")
             now = cursor.fetchone()["now"].isoformat().replace("+00:00", "Z")
         return {"database": "postgresql", "checkedAt": now, "runnerHost": socket.gethostname()}

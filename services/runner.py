@@ -39,7 +39,20 @@ def due(service: dict[str, object]) -> bool:
         try:
             next_run = datetime.fromisoformat(next_run.replace("Z", "+00:00"))
         except ValueError:
+            LOGGER.warning(
+                "Invalid nextRunAt value for service %s: %r",
+                service.get("id"),
+                next_run,
+            )
             return True
+
+    # PostgreSQL TIMESTAMP columns may be returned without timezone metadata.
+    # The schema stores UTC, so normalize both naive and aware values before
+    # comparing them with the runner's UTC clock.
+    if next_run.tzinfo is None:
+        next_run = next_run.replace(tzinfo=timezone.utc)
+    else:
+        next_run = next_run.astimezone(timezone.utc)
     return next_run <= datetime.now(timezone.utc)
 
 
@@ -141,3 +154,7 @@ async def main() -> None:
     for signum in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(signum, runner.stop)
     await runner.run()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
