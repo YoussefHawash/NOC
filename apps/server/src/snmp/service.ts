@@ -12,6 +12,7 @@ import {
   type SnmpRepository,
 } from '@noc/db';
 import type {
+  CollectorSample,
   SnmpDevice,
   SnmpAgentInstallResult,
   SnmpDeviceInput,
@@ -23,6 +24,7 @@ import type {
   SnmpVersion,
 } from '@noc/shared';
 import { logger } from '../config/logger.js';
+import { CollectorStore, numericVarbind } from '../collectors/store.js';
 import type { SettingsService } from '../settings/service.js';
 import { MibLibrary } from './mib-library.js';
 import { pollDevice, probeDevice, type PollOutcome, type ProbeResult, type SnmpTarget } from './client.js';
@@ -40,6 +42,8 @@ interface PollSettings {
   defaultVersion: SnmpVersion;
   defaultCommunity: string | null;
   walkMaxRows: number;
+  retentionSeconds: number;
+  manualCollectMinIntervalSeconds: number;
 }
 
 interface LocalAgentSettings {
@@ -87,14 +91,17 @@ async function mapLimit<T>(items: T[], limit: number, worker: (item: T) => Promi
  * inventory, credential handling, the MIB library and the poll loop. Routes
  * hold no state and make no protocol decisions.
  *
- * Poll results live in memory only. They are the *current* state of the fleet,
- * not history — a restart means "unknown" until the next cycle, which is the
- * truth, rather than replaying a stale reading as if it were fresh.
+ * The poller runs on its own schedule and writes every result to the collector
+ * store. Nothing the browser does reaches a device to read a value: `statuses`
+ * is the hot copy of what is stored, rehydrated at boot from the retained
+ * window, and anything older than that window is dropped rather than replayed
+ * as if it were fresh.
  */
 export class SnmpService {
   readonly library: MibLibrary;
 
   private readonly statuses = new Map<string, SnmpDeviceStatus>();
+  private readonly pollsInFlight = new Map<string, Promise<SnmpDeviceStatus>>();
   private timer: NodeJS.Timeout | null = null;
   private cycleInFlight = false;
   private lastRunAt: string | null = null;
@@ -107,6 +114,7 @@ export class SnmpService {
     private readonly settings: SettingsService,
     private readonly audit: AuditRepository,
     private readonly encryptionKey: Buffer,
+    private readonly store: CollectorStore<SnmpDeviceStatus>,
   ) {
     this.library = new MibLibrary(repo);
   }
@@ -114,6 +122,9 @@ export class SnmpService {
   async init(): Promise<void> {
     await this.library.init();
     const config = await this.pollSettings();
+    for (const [deviceId, status] of await this.store.hydrate(config.retentionSeconds)) {
+      this.statuses.set(deviceId, status);
+    }
     // First cycle is delayed a little so boot is not competing with the network.
     this.schedule(Math.min(10, config.pollIntervalSeconds));
   }
@@ -122,6 +133,9 @@ export class SnmpService {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    void this.store.flush().catch((error) => {
+      logger.error({ err: error }, 'Failed to flush the SNMP collector store');
+    });
   }
 
   /* ---------------------------------------------------------------- */
@@ -202,6 +216,7 @@ export class SnmpService {
     const deleted = await this.repo.deleteDevice(id);
     if (deleted) {
       this.statuses.delete(id);
+      await this.store.forget(id);
       await this.record('snmp.device.delete', record, actor);
     }
     return deleted;
@@ -314,13 +329,23 @@ export class SnmpService {
     });
 
     // Drop the reading too, so the UI cannot show a value for something we
-    // are no longer collecting.
+    // are no longer collecting. It has to reach the store as well — the page
+    // reads from there, and a restart would otherwise bring the value back.
     const status = this.statuses.get(deviceId);
     if (status) {
-      this.statuses.set(deviceId, {
+      const corrected: SnmpDeviceStatus = {
         ...status,
         readings: status.readings.filter((reading) => reading.objectId !== objectId),
-      });
+      };
+      this.statuses.set(deviceId, corrected);
+      const config = await this.pollSettings();
+      await this.store.record(
+        deviceId,
+        corrected.lastPolledAt ?? record.updatedAt,
+        corrected,
+        null,
+        config.retentionSeconds,
+      );
     }
     return toWire(record);
   }
@@ -348,17 +373,45 @@ export class SnmpService {
     };
   }
 
-  /** Polls one device immediately, outside the schedule. */
-  async pollNow(deviceId: string): Promise<SnmpDeviceStatus> {
+  /**
+   * Runs one collection now instead of waiting for the next cycle — the manual
+   * refresh behind the "Collect now" button. Throttled per device and shared
+   * with any poll already in flight, so however many operators press it, the
+   * device sees at most one extra query.
+   */
+  async collectNow(deviceId: string): Promise<SnmpDeviceStatus> {
     const record = await this.requireDevice(deviceId);
     const config = await this.pollSettings();
-    return this.pollRecord(record, config);
+    this.store.claimManualRun(deviceId, config.manualCollectMinIntervalSeconds);
+    return this.pollOnce(record, config);
   }
 
-  /** Credential and reachability check for the device's "Test" button. */
+  /** The retained sample window for one device, oldest first. */
+  async history(deviceId: string, windowSeconds?: number): Promise<{
+    samples: CollectorSample[];
+    retentionSeconds: number;
+    intervalSeconds: number;
+  }> {
+    await this.requireDevice(deviceId);
+    const config = await this.pollSettings();
+    const window = Math.min(windowSeconds ?? config.retentionSeconds, config.retentionSeconds);
+    return {
+      samples: await this.store.series(deviceId, window),
+      retentionSeconds: config.retentionSeconds,
+      intervalSeconds: config.pollIntervalSeconds,
+    };
+  }
+
+  /**
+   * Credential and reachability check for the device's "Test" button. This is
+   * the other path that reaches a device on demand, so it carries the same
+   * throttle — under its own key, so testing credentials is not blocked by a
+   * collection that just ran.
+   */
   async probe(deviceId: string): Promise<ProbeResult> {
     const record = await this.requireDevice(deviceId);
     const config = await this.pollSettings();
+    this.store.claimManualRun(`test:${deviceId}`, config.manualCollectMinIntervalSeconds);
     return probeDevice(this.targetFor(record, config));
   }
 
@@ -366,7 +419,20 @@ export class SnmpService {
     const outcome = await pollDevice(this.targetFor(record, config), record.objects);
     const status = this.applyOutcome(record.id, outcome, config);
     this.statuses.set(record.id, status);
+    const at = status.lastPolledAt ?? new Date().toISOString();
+    await this.store.record(record.id, at, status, sampleOf(status, at), config.retentionSeconds);
     return status;
+  }
+
+  /** Collapses concurrent polls of one device onto a single request. */
+  private pollOnce(record: SnmpDeviceRecord, config: PollSettings): Promise<SnmpDeviceStatus> {
+    const active = this.pollsInFlight.get(record.id);
+    if (active) return active;
+    const run = this.pollRecord(record, config).finally(() => {
+      if (this.pollsInFlight.get(record.id) === run) this.pollsInFlight.delete(record.id);
+    });
+    this.pollsInFlight.set(record.id, run);
+    return run;
   }
 
   private applyOutcome(deviceId: string, outcome: PollOutcome, config: PollSettings): SnmpDeviceStatus {
@@ -428,7 +494,7 @@ export class SnmpService {
       const devices = (await this.repo.listDevices()).filter((device) => device.enabled);
       await mapLimit(devices, config.maxConcurrentPolls, async (device) => {
         try {
-          await this.pollRecord(device, config);
+          await this.pollOnce(device, config);
         } catch (error) {
           logger.error({ err: error, deviceId: device.id }, 'SNMP device poll failed');
         }
@@ -527,6 +593,8 @@ export class SnmpService {
       defaultVersion: version === '1' || version === '2c' || version === '3' ? version : '2c',
       defaultCommunity: text('defaultCommunity'),
       walkMaxRows: number('walkMaxRows', 50),
+      retentionSeconds: number('retentionSeconds', 3600),
+      manualCollectMinIntervalSeconds: number('manualCollectMinIntervalSeconds', 15),
     };
   }
 
@@ -628,6 +696,21 @@ function runInstaller(command: string, args: string[], payload: string): Promise
     });
     child.stdin.end(payload);
   });
+}
+
+/**
+ * The compact per-cycle point behind the charts. Only scalar readings become
+ * metrics: a walk is a table, and one number cannot honestly stand for it —
+ * those rows stay in the snapshot, which is what the device page renders.
+ */
+function sampleOf(status: SnmpDeviceStatus, at: string): CollectorSample {
+  const metrics: Record<string, number> = {};
+  for (const reading of status.readings) {
+    if (!reading.ok || reading.mode !== 'scalar') continue;
+    const value = numericVarbind(reading.varbinds[0]);
+    if (value !== null) metrics[reading.objectId] = value;
+  }
+  return { at, state: status.state, latencyMs: status.latencyMs, metrics };
 }
 
 function unknownStatus(deviceId: string): SnmpDeviceStatus {

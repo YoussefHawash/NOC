@@ -15,7 +15,8 @@ which MIB objects to collect from each one.
 **There is nothing to install for polling.** The SNMP *manager* — the side that
 sends the GET and walk requests — is part of the API server (`apps/server`), so
 it runs wherever you host the portal. No collector, no agent, no sidecar. When
-the process starts it schedules a poll cycle; when it shuts down the schedule
+the process starts it schedules a poll cycle and keeps cycling for as long as it
+runs, whether or not anyone has the portal open; when it shuts down the schedule
 stops with it.
 
 Requirements on the host:
@@ -154,15 +155,41 @@ module names.
 
 ## What is stored, and what is not
 
-Poll results live **in memory**. The page shows the current state of the fleet —
-the last value for every object, when it was collected, and how long the round
-trip took. After a restart, devices read "Not polled yet" until the next cycle,
-because that is the truth.
+**The browser never triggers an SNMP request to read a value.** The poller runs
+on its own schedule and writes every result to the collector store; the SNMP
+pages read what is stored. However many operators have the page open, and
+however fast they refresh, the device sees exactly one query per cycle.
 
-Time-series history is deliberately not implemented yet: it belongs in a
-time-series store (see ARCHITECTURE.md §5), not in a JSON file. The collector
-side is ready — `SnmpService` produces a full reading set per cycle, which is
-the natural place to hand values to a metrics repository when one exists.
+Two things are kept per device:
+
+- the **latest snapshot** — state, system info and every reading, walk tables
+  included. This is what the device page renders, and it survives a restart.
+- a **sample window** — one small point per cycle holding the state, the round
+  trip time and every *scalar* numeric reading, kept for `retentionSeconds`
+  (default one hour). Walk tables are not sampled: a table is not one number,
+  and pretending otherwise would be inventing data.
+
+A snapshot older than the retention window is **not** replayed at boot. It is
+not the current state of anything, and showing it as fresh is the one thing an
+NOC must never do — the device reads "unknown" until the next cycle instead.
+
+`GET /api/snmp/devices/:id/history` serves the window; `?windowSeconds=` narrows
+it, and is clamped to the configured retention.
+
+### Collecting on demand
+
+`POST /api/snmp/devices/:id/collect` (operator) asks the server to run a cycle
+for one device now rather than waiting. It is still the poller doing the work
+and the result still arrives through the store — the button only removes the
+wait. Two guards keep it from becoming a flood:
+
+- **Throttled per device** by `manualCollectMinIntervalSeconds` (default 15s).
+  Too soon returns `429` with a `Retry-After` header.
+- **Deduplicated** — concurrent requests, and the scheduled cycle itself, share
+  one in-flight poll.
+
+Retention beyond an hour belongs in a time-series store (see ARCHITECTURE.md §5)
+rather than in this window; the sample shape is already the right handoff point.
 
 ---
 

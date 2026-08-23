@@ -9,21 +9,26 @@ importantly, **why** — so that the tenth feature added is as clean as the firs
 ## 1. Shape of the system
 
 ```
-Browser (React SPA)
-   |  same-origin /api/*  (httpOnly session cookie)
-   v
-API server (Node + Express)
-   |                    \
-   |                     \--> Microsoft Entra ID  (OIDC, auth-code + PKCE)
-   v
-Storage (@noc/db)  ->  PostgreSQL/Prisma in production, JSON fallback locally
-   ^
-   |
-Collectors / integrations (SNMP, ICMP, telemetry push) — to be built
+Browser (React SPA) --> API/control plane (Node + Express) --> Entra ID
+        |                       |
+        | reads stored data     | edits schedules / queues "run now"
+        v                       v
+        PostgreSQL in production (JSON adapter for local development)
+        ^
+        | results, heartbeats, run history
+        |
+Isolated Python runner (24/7) --> services/scripts/*.py --> monitored systems
 ```
 
-There is exactly one API server process. It owns authentication, configuration
-and (later) the polling scheduler. The browser holds no tokens and no secrets.
+The API owns authentication and the control interface. The Python runner owns
+scheduling and collection. They share durable state, but they do not share a
+process: restarting or redeploying the web tier does not interrupt the data
+plane. The browser holds no tokens and no secrets.
+
+**Reads and collection are separate paths.** A service runs on its own interval
+and writes what it found; the API serves pages from what was written. A dashboard
+refresh only reads the database. “Run now” inserts a durable command that the
+runner claims, so even a manual run never executes inside an HTTP request.
 
 ### Monorepo layout
 
@@ -35,12 +40,14 @@ noc-portal/
 ├── packages/
 │   ├── shared/          @noc/shared — types + THE FEATURE REGISTRY (no runtime deps)
 │   └── db/              @noc/db     — persistence contracts, storage impls, crypto
+├── services/            Python runner, catalog and independently scheduled scripts
+├── deploy/              process-supervisor examples
 ├── data/                settings.json, audit.log (git-ignored)
 ├── docs/                deeper guides
 └── scripts/             one-off operator tooling
 ```
 
-`apps/*` are deployables. `packages/*` are libraries with no side effects. The
+`apps/*` and `services/` are deployables. `packages/*` are libraries with no side effects. The
 dependency arrow only ever points **inward**: apps depend on packages, packages
 never depend on apps, and `@noc/shared` depends on nothing at all.
 
@@ -205,6 +212,66 @@ backed deployment. Uploaded MIB sources remain under `DATA_DIR/mibs` because the
 parser requires files. For high-volume telemetry, add TimescaleDB tables rather
 than forcing measurements into the configuration models.
 
+### 5.1 The collector store
+
+Every poller — SNMP, Tunnel Watchdog, UCM — writes through one contract:
+
+```ts
+interface CollectorRepository<TSnapshot> {
+  latestAll(): Promise<CollectorSnapshot<TSnapshot>[]>;
+  record(entry, sample, retainSince): Promise<void>;
+  series(subjectId, since): Promise<CollectorSample[]>;
+  forget(subjectId): Promise<void>;
+  flush(): Promise<void>;
+}
+```
+
+Two things per subject, because they answer different questions:
+
+| | Holds | Answers |
+| --- | --- | --- |
+| **snapshot** | the whole last result — readings, walk tables, system info | "what is this device doing right now?" |
+| **sample window** | one small point per cycle: state, latency, numeric metrics | "what has it been doing for the last hour?" |
+
+The window length is `retentionSeconds` on each feature (default 3600). Samples
+older than that are pruned as they are written.
+
+**Why this exists.** Before it, poll results lived in a `Map` and the pages that
+needed a fresh value asked the server to go and get one. That made every open
+tab a multiplier on traffic to the monitored fleet, and it meant a restart
+erased the state of the whole network. Now:
+
+- **Browser traffic never becomes fleet traffic.** Read endpoints serve stored
+  data. The one exception, `POST …/collect`, is throttled per subject by
+  `manualCollectMinIntervalSeconds` and deduplicated against any in-flight poll,
+  so a refresh loop costs the device nothing.
+- **A restart is not an outage of knowledge.** Pollers rehydrate from the store
+  at boot. A snapshot older than the retention window is dropped rather than
+  replayed — stale is not current, and an NOC that shows one as the other is
+  worse than one that says "unknown".
+- **Storage stays swappable.** JSON files (`DATA_DIR/<feature>-samples.json`,
+  buffered and written at most every two seconds) for zero-setup local work;
+  `collector_snapshots` + `collector_samples` on PostgreSQL, namespaced by
+  feature id, in production.
+
+### 5.2 The service control plane
+
+Every Python script registers one durable service definition. The runner, API,
+and dashboard share this compact interface:
+
+| Record | Owner | Purpose |
+| --- | --- | --- |
+| `service_definitions` | runner + admin | metadata, enabled state, cycle time, heartbeat, latest result |
+| `service_commands` | API then runner | durable manual “Run now” queue |
+| `service_runs` | runner | the latest 100 outcomes per service |
+
+Each definition has an `executionMode`: `scheduled` uses its editable cycle,
+while `on_demand` always has a null `nextRunAt` and runs only from a command.
+Mode and cycle changes take effect on the next scheduler tick. A manual command is
+deduplicated while pending, claimed with row locking in PostgreSQL, and completed
+with its run. The API treats an old heartbeat as `stale`; it never infers that a
+process is healthy from a previously successful result.
+
 ---
 
 ## 6. Frontend
@@ -249,6 +316,12 @@ Settings form renders inline against the offending input.
 | `GET /api/settings/features` | manifests + state (secrets masked) |
 | `PUT /api/settings/features/:id` | update values / enabled (admin) |
 | `POST /api/settings/features/:id/test` | run the feature's connection probe (admin) |
+| `GET /api/services` | service state and latest stored result |
+| `PATCH /api/services/:id` | edit cycle time or enabled state (admin) |
+| `POST /api/services/:id/run` | queue an immediate run (operator) |
+| `GET /api/services/:id/runs` | recent durable run history |
+| `GET /api/{snmp/devices,tunnel-watchdog/tunnels,ucm/appliances}/:id/history` | the stored sample window (`?windowSeconds=`) |
+| `POST /api/{…}/:id/collect` | run one collection now (operator); `429` + `Retry-After` when throttled |
 
 ---
 
@@ -262,10 +335,17 @@ Settings form renders inline against the offending input.
   superadmin password.
 - Back up `data/` (or the database). Losing `settings.json` loses configuration;
   losing the encryption key loses every stored secret.
+- Run `python -m services` under systemd, Docker, Kubernetes, or another process
+  supervisor with automatic restart. `deploy/noc-services.service` is a hardened
+  systemd starting point.
 
 ## 10. Deliberate non-goals (for now)
 
-- No collector/poller yet — the scheduler is the next major piece, and belongs in
-  `apps/server` (or its own `apps/collector` once it needs to scale separately).
+- The SNMP, Tunnel Watchdog, and UCM feature modules still contain compatibility
+  pollers while their protocol implementations are ported. New scheduled work
+  belongs in `services/scripts/`; it must not add another API-process timer.
 - No multi-tenancy. One portal, one organization, many branches.
-- No time-series storage. Telemetry ingest is configured but not yet consumed.
+- No long-term time-series storage. The collector window is deliberately short
+  (an hour by default) and lives beside the configuration data. Retention
+  measured in weeks belongs in TimescaleDB or Prometheus, fed from the same
+  `CollectorSample` the pollers already produce.

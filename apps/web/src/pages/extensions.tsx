@@ -9,7 +9,13 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Loader2, RefreshCw, Search, Server } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import type { UcmAppliance, UcmApplianceStatus, UcmExtension, UcmExtensionState } from '@noc/shared';
+import type {
+  UcmAppliance,
+  UcmApplianceStatus,
+  UcmExtension,
+  UcmExtensionState,
+  UcmFleetResponse,
+} from '@noc/shared';
 import { EmptyState } from '@/components/empty-state';
 import { PageHeader } from '@/components/layout/page-header';
 import { StatusLabel, type StatusLevel } from '@/components/status';
@@ -21,6 +27,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { api } from '@/lib/api';
+import { useCollectorRefetchInterval } from '@/hooks/use-collector-refresh';
 
 interface ExtensionRow extends UcmExtension {
   appliance: UcmAppliance;
@@ -28,7 +35,11 @@ interface ExtensionRow extends UcmExtension {
 }
 
 export function ExtensionsPage() {
-  const fleet = useQuery({ queryKey: ['ucm'], queryFn: api.ucmFleet, refetchInterval: 30_000 });
+  const fleet = useQuery({
+    queryKey: ['ucm'],
+    queryFn: api.ucmFleet,
+    refetchInterval: useCollectorRefetchInterval<UcmFleetResponse>(),
+  });
   const branches = useQuery({ queryKey: ['branches'], queryFn: api.branches });
   const [branchFilter, setBranchFilter] = useState('all');
   const [search, setSearch] = useState('');

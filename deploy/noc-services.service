@@ -1,0 +1,20 @@
+[Unit]
+Description=NOC Portal isolated service runner
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=noc-portal
+Group=noc-portal
+WorkingDirectory=/opt/noc-portal
+EnvironmentFile=/opt/noc-portal/.env
+ExecStart=/opt/noc-portal/.venv/bin/python -m services
+Restart=always
+RestartSec=3
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

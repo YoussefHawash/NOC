@@ -185,27 +185,14 @@ export const FEATURES: FeatureManifest[] = [
   /* ---------------------------------------------------------------- */
   defineFeature({
     id: 'dashboard',
-    name: 'Dashboard',
-    description: 'The landing view: fleet health across every branch at a glance.',
+    name: 'Services dashboard',
+    description: 'Operate the isolated Python workers that collect and persist monitoring data.',
     category: 'monitoring',
     icon: 'LayoutDashboard',
     alwaysOn: true,
     enabledByDefault: true,
-    nav: { path: '/', label: 'Dashboard', icon: 'LayoutDashboard', order: 10, section: 'operations' },
-    settings: [
-      {
-        key: 'defaultTimeRange',
-        label: 'Default time range',
-        type: 'select',
-        defaultValue: '24h',
-        options: [
-          { value: '1h', label: 'Last hour' },
-          { value: '24h', label: 'Last 24 hours' },
-          { value: '7d', label: 'Last 7 days' },
-          { value: '30d', label: 'Last 30 days' },
-        ],
-      },
-    ],
+    nav: { path: '/', label: 'Services', icon: 'LayoutDashboard', order: 10, section: 'operations' },
+    settings: [],
   }),
 
   defineFeature({
@@ -355,6 +342,29 @@ export const FEATURES: FeatureManifest[] = [
         max: 10000,
         group: 'Health rules',
       },
+      {
+        key: 'retentionSeconds',
+        label: 'Sample retention',
+        type: 'duration',
+        description:
+          'How far back the per-check sample window reaches. This is the high-resolution latency history behind the live view; the seven-day availability rollup is kept separately.',
+        defaultValue: 3600,
+        min: 300,
+        max: 86400,
+        required: true,
+        group: 'History',
+      },
+      {
+        key: 'manualCollectMinIntervalSeconds',
+        label: 'Minimum gap between manual collections',
+        type: 'duration',
+        description:
+          'Shortest time between two operator-triggered "Collect now" runs for the same tunnel. The portal reads from the stored window, so this only limits the button — it stops a refresh from becoming a flood.',
+        defaultValue: 15,
+        min: 5,
+        max: 3600,
+        group: 'History',
+      },
     ],
   }),
 
@@ -404,6 +414,29 @@ export const FEATURES: FeatureManifest[] = [
         min: 1,
         max: 20,
         group: 'Polling',
+      },
+      {
+        key: 'retentionSeconds',
+        label: 'Sample retention',
+        type: 'duration',
+        description:
+          'How far back the collected sample window reaches. Every UCM page reads from this store rather than from the appliance, so this is exactly how much history an operator can scroll.',
+        defaultValue: 3600,
+        min: 300,
+        max: 86400,
+        required: true,
+        group: 'History',
+      },
+      {
+        key: 'manualCollectMinIntervalSeconds',
+        label: 'Minimum gap between manual collections',
+        type: 'duration',
+        description:
+          'Shortest time between two operator-triggered "Collect now" runs for the same UCM. The portal reads from the stored window, so this only limits the button — it stops a refresh from becoming a flood.',
+        defaultValue: 15,
+        min: 5,
+        max: 3600,
+        group: 'History',
       },
     ],
   }),
@@ -662,6 +695,29 @@ export const FEATURES: FeatureManifest[] = [
         min: 1,
         max: 5000,
         group: 'Limits',
+      },
+      {
+        key: 'retentionSeconds',
+        label: 'Sample retention',
+        type: 'duration',
+        description:
+          'How far back the collected sample window reaches. Every SNMP page reads from this store rather than from the device, so this is exactly how much history an operator can scroll.',
+        defaultValue: 3600,
+        min: 300,
+        max: 86400,
+        required: true,
+        group: 'History',
+      },
+      {
+        key: 'manualCollectMinIntervalSeconds',
+        label: 'Minimum gap between manual collections',
+        type: 'duration',
+        description:
+          'Shortest time between two operator-triggered "Collect now" runs for the same device. The portal reads from the stored window, so this only limits the button — it stops a refresh from becoming a flood.',
+        defaultValue: 15,
+        min: 5,
+        max: 3600,
+        group: 'History',
       },
       {
         key: 'localAgentListenAddress',

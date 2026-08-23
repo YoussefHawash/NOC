@@ -88,6 +88,85 @@ model SnmpMibModuleRecord {
   @@map("snmp_mib_modules")
 }
 
+model CollectorSnapshot {
+  namespace String
+  subjectId String
+  at        DateTime
+  data      Json
+
+  @@id([namespace, subjectId])
+  @@map("collector_snapshots")
+}
+
+model CollectorSample {
+  id        BigInt   @id @default(autoincrement())
+  namespace String
+  subjectId String
+  at        DateTime
+  state     String
+  latencyMs Int?
+  metrics   Json
+
+  @@index([namespace, subjectId, at])
+  @@index([namespace, at])
+  @@map("collector_samples")
+}
+
+model ServiceDefinition {
+  id                String   @id
+  name              String
+  description       String
+  script            String
+  enabled           Boolean  @default(true)
+  executionMode     String   @default("scheduled")
+  intervalSeconds   Int
+  timeoutSeconds    Int
+  status            String   @default("idle")
+  lastHeartbeatAt   DateTime?
+  lastStartedAt     DateTime?
+  lastFinishedAt    DateTime?
+  nextRunAt         DateTime?
+  lastError         String?
+  lastResult        Json?
+  updatedAt         DateTime @updatedAt
+  updatedBy         String?
+  commands          ServiceCommand[]
+  runs              ServiceRunRecord[]
+
+  @@map("service_definitions")
+}
+
+model ServiceCommand {
+  id          String   @id
+  serviceId   String
+  requestedAt DateTime
+  requestedBy String
+  claimedAt   DateTime?
+  completedAt DateTime?
+  status      String   @default("pending")
+  service     ServiceDefinition @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@index([status, requestedAt])
+  @@index([serviceId, requestedAt])
+  @@map("service_commands")
+}
+
+model ServiceRunRecord {
+  id         String   @id
+  serviceId  String
+  trigger    String
+  status     String
+  startedAt  DateTime
+  finishedAt DateTime?
+  durationMs Int?
+  result     Json?
+  error      String?
+  service    ServiceDefinition @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@index([serviceId, startedAt])
+  @@map("service_runs")
+}
+
 model AuditLog {
   id     BigInt   @id @default(autoincrement())
   at     DateTime

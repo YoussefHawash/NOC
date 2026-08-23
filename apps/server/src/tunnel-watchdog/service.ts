@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AuditRepository, TunnelWatchdogRepository } from '@noc/db';
 import type {
+  CollectorSample,
   TunnelHistoryState,
   TunnelProbe,
   TunnelProbeInput,
@@ -12,6 +13,7 @@ import type {
   TunnelWatchdogStatus,
 } from '@noc/shared';
 import { logger } from '../config/logger.js';
+import type { CollectorStore } from '../collectors/store.js';
 import type { SettingsService } from '../settings/service.js';
 import { pingFirewall, probeTcp, type FirewallPingResult } from './ping.js';
 
@@ -24,6 +26,19 @@ interface WatchdogSettings {
   maxConcurrentPings: number;
   failuresBeforeDown: number;
   degradedLatencyMs: number;
+  retentionSeconds: number;
+  manualCollectMinIntervalSeconds: number;
+}
+
+/**
+ * One tunnel's complete check result. The three statuses are stored together
+ * because they are produced together — splitting them would let a restart
+ * rehydrate a tunnel whose gateway and probes disagree about when they ran.
+ */
+export interface TunnelSnapshot {
+  status: TunnelWatchdogStatus;
+  gateway: TunnelWatchdogStatus;
+  probes: TunnelProbeStatus[];
 }
 
 interface StatusFields {
@@ -77,10 +92,16 @@ export class TunnelWatchdogService {
     private readonly repo: TunnelWatchdogRepository,
     private readonly settings: SettingsService,
     private readonly audit: AuditRepository,
+    private readonly store: CollectorStore<TunnelSnapshot>,
   ) {}
 
   async init(): Promise<void> {
     const config = await this.readSettings();
+    for (const [tunnelId, snapshot] of await this.store.hydrate(config.retentionSeconds)) {
+      this.statuses.set(tunnelId, snapshot.status);
+      this.gatewayStatuses.set(tunnelId, snapshot.gateway);
+      for (const probe of snapshot.probes) this.probeStatuses.set(probe.probeId, probe);
+    }
     this.schedule(Math.min(3, config.pollIntervalSeconds));
   }
 
@@ -88,6 +109,9 @@ export class TunnelWatchdogService {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    void this.store.flush().catch((error) => {
+      logger.error({ err: error }, 'Failed to flush the Tunnel Watchdog collector store');
+    });
   }
 
   async response(): Promise<TunnelWatchdogResponse> {
@@ -182,6 +206,7 @@ export class TunnelWatchdogService {
       this.statuses.delete(id);
       this.gatewayStatuses.delete(id);
       for (const probe of tunnel.probes) this.probeStatuses.delete(probe.id);
+      await this.store.forget(id);
       await this.recordTunnelAudit('tunnel-watchdog.delete', tunnel, actor);
     }
     return deleted;
@@ -250,10 +275,33 @@ export class TunnelWatchdogService {
     return true;
   }
 
-  async poll(id: string): Promise<TunnelWatchdogStatus> {
+  /**
+   * Runs one round of checks now instead of waiting for the next cycle — the
+   * manual refresh behind the "Check now" button. Throttled per tunnel, and
+   * shared with any round already in flight.
+   */
+  async collectNow(id: string): Promise<TunnelWatchdogStatus> {
     const tunnel = await this.requireTunnel(id);
     if (!tunnel.enabled) return pausedStatus(id);
-    return this.pollOnce(tunnel, await this.readSettings());
+    const config = await this.readSettings();
+    this.store.claimManualRun(id, config.manualCollectMinIntervalSeconds);
+    return this.pollOnce(tunnel, config);
+  }
+
+  /** The retained per-check sample window for one tunnel, oldest first. */
+  async history(tunnelId: string, windowSeconds?: number): Promise<{
+    samples: CollectorSample[];
+    retentionSeconds: number;
+    intervalSeconds: number;
+  }> {
+    await this.requireTunnel(tunnelId);
+    const config = await this.readSettings();
+    const window = Math.min(windowSeconds ?? config.retentionSeconds, config.retentionSeconds);
+    return {
+      samples: await this.store.series(tunnelId, window),
+      retentionSeconds: config.retentionSeconds,
+      intervalSeconds: config.pollIntervalSeconds,
+    };
   }
 
   private schedule(seconds: number): void {
@@ -335,6 +383,22 @@ export class TunnelWatchdogService {
       this.statuses.get(tunnel.id),
     );
     this.statuses.set(tunnel.id, status);
+
+    // Two windows, two purposes: the collector store keeps every check at full
+    // resolution for the live view, the repository keeps five-minute rollups
+    // for the seven-day availability history.
+    await this.store.record(
+      tunnel.id,
+      checkedAt,
+      { status, gateway, probes },
+      {
+        at: checkedAt,
+        state: status.state,
+        latencyMs: gateway.latencyMs,
+        metrics: probeLatencies(probes),
+      },
+      config.retentionSeconds,
+    );
     const retainSince = new Date(Date.now() - HISTORY_DAYS * 24 * 60 * 60 * 1000).toISOString();
     await this.repo.recordCheck(
       tunnel.id,
@@ -380,10 +444,19 @@ export class TunnelWatchdogService {
     };
   }
 
+  /**
+   * A configuration change gets one immediate check so the operator sees the
+   * result of what they just saved. It deliberately skips the manual-collect
+   * throttle: this is a consequence of a write, not a refresh button.
+   */
   private pollSoon(tunnelId: string, message: string): void {
     const active = this.pollsInFlight.get(tunnelId);
     void (active ? active.catch(() => undefined) : Promise.resolve())
-      .then(() => this.poll(tunnelId))
+      .then(async () => {
+        const tunnel = await this.requireTunnel(tunnelId);
+        if (!tunnel.enabled) return;
+        await this.pollOnce(tunnel, await this.readSettings());
+      })
       .catch((error) => {
         logger.error({ err: error, tunnelId }, message);
       });
@@ -407,6 +480,8 @@ export class TunnelWatchdogService {
       maxConcurrentPings: number('maxConcurrentPings', 10),
       failuresBeforeDown: number('failuresBeforeDown', 2),
       degradedLatencyMs: number('degradedLatencyMs', 250),
+      retentionSeconds: number('retentionSeconds', 3600),
+      manualCollectMinIntervalSeconds: number('manualCollectMinIntervalSeconds', 15),
     };
   }
 
@@ -512,6 +587,15 @@ function aggregateTunnelStatus(
     since: previous?.state === state ? (previous.since ?? checkedAt) : checkedAt,
     error: state === 'up' ? null : error,
   };
+}
+
+/** Per-probe latency for the sample series. A probe with no reply has no point. */
+function probeLatencies(probes: TunnelProbeStatus[]): Record<string, number> {
+  const metrics: Record<string, number> = {};
+  for (const probe of probes) {
+    if (probe.latencyMs !== null) metrics[probe.probeId] = probe.latencyMs;
+  }
+  return metrics;
 }
 
 function unknownStatus(tunnelId: string): TunnelWatchdogStatus {

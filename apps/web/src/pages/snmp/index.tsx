@@ -16,7 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import type { SnmpDevice, SnmpDeviceCategory } from '@noc/shared';
+import type { SnmpDevice, SnmpDeviceCategory, SnmpDevicesResponse } from '@noc/shared';
 import { PageHeader } from '@/components/layout/page-header';
 import { EmptyState } from '@/components/empty-state';
 import { StatusDot } from '@/components/status';
@@ -29,7 +29,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { useFeatures } from '@/lib/features';
+import { useCollectorRefetchInterval } from '@/hooks/use-collector-refresh';
 import { DeviceForm } from './device-form';
 import { MibLibraryPanel } from './mib-library';
 import { DASH, STATUS_LEVEL, STATUS_TEXT, formatRelative, formatUptime } from './format';
@@ -87,21 +87,13 @@ function SummaryMetric({
   );
 }
 
-/** Live views follow the portal-wide refresh interval from Settings. */
-function useRefreshMs(): number {
-  const { data } = useFeatures();
-  const value = data?.state['platform']?.values['uiRefreshSeconds'];
-  return typeof value === 'number' && value >= 5 ? value * 1000 : 30_000;
-}
-
 export function SnmpMonitoringPage() {
   const { can } = useAuth();
   const queryClient = useQueryClient();
-  const refreshMs = useRefreshMs();
   const { data, isLoading, isError } = useQuery({
     queryKey: ['snmp'],
     queryFn: api.snmp,
-    refetchInterval: refreshMs,
+    refetchInterval: useCollectorRefetchInterval<SnmpDevicesResponse>(),
   });
   const { data: branchData } = useQuery({ queryKey: ['branches'], queryFn: api.branches });
 
@@ -138,10 +130,15 @@ export function SnmpMonitoringPage() {
     await queryClient.invalidateQueries({ queryKey: ['snmp'] });
   }
 
-  async function pollNow(device: SnmpDevice) {
+  /**
+   * Asks the server to run a cycle for this device now. The reading still
+   * arrives by way of the store — this only stops the operator waiting for the
+   * next scheduled cycle.
+   */
+  async function collectNow(device: SnmpDevice) {
     setPollingId(device.id);
     try {
-      const { status } = await api.pollSnmpDevice(device.id);
+      const { status } = await api.collectSnmpDevice(device.id);
       await refresh();
       toast[status.state === 'ok' ? 'success' : 'error'](
         status.state === 'ok'
@@ -360,7 +357,7 @@ export function SnmpMonitoringPage() {
                                     variant="ghost"
                                     aria-label={`Poll ${device.name} now`}
                                     disabled={pollingId === device.id}
-                                    onClick={() => void pollNow(device)}
+                                    onClick={() => void collectNow(device)}
                                   >
                                     {pollingId === device.id ? (
                                       <Loader2 className="animate-spin" />

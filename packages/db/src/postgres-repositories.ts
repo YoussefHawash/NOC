@@ -1,14 +1,29 @@
 import fs from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { PrismaPg } from '@prisma/adapter-pg';
-import type { Branch, TunnelHistoryBucket, TunnelWatchdog, VoiceQualityCall } from '@noc/shared';
+import type {
+  Branch,
+  CollectorSample,
+  TunnelHistoryBucket,
+  TunnelWatchdog,
+  VoiceQualityCall,
+  ManagedService,
+  ManagedServiceStatus,
+  ServiceExecutionMode,
+  ServiceRun,
+  ServiceRunTrigger,
+} from '@noc/shared';
 import { Prisma, PrismaClient } from '../generated/prisma/client.js';
 import type {
   AuditEntry,
   AuditRepository,
   BranchRepository,
+  CollectorRepository,
+  CollectorSnapshot,
   SettingsPatch,
   SettingsRepository,
+  ServiceControlRepository,
   SnmpDeviceRecord,
   SnmpMibModuleRecord,
   SnmpRepository,
@@ -19,6 +34,29 @@ import type {
   UcmRepository,
   VoiceQualityRepository,
 } from './types.js';
+
+const SERVICE_STATUSES = new Set<ManagedServiceStatus>([
+  'idle',
+  'running',
+  'succeeded',
+  'failed',
+  'disabled',
+  'stale',
+]);
+
+function serviceStatus(value: string): ManagedServiceStatus {
+  return SERVICE_STATUSES.has(value as ManagedServiceStatus)
+    ? (value as ManagedServiceStatus)
+    : 'idle';
+}
+
+function runTrigger(value: string): ServiceRunTrigger {
+  return value === 'manual' ? 'manual' : 'scheduled';
+}
+
+function executionMode(value: string): ServiceExecutionMode {
+  return value === 'on_demand' ? 'on_demand' : 'scheduled';
+}
 
 const BUCKET_MS = 5 * 60 * 1000;
 
@@ -386,6 +424,245 @@ class PostgresSnmpRepository implements SnmpRepository {
   }
 }
 
+/**
+ * Deleting expired samples on every write would triple the write load for no
+ * operational gain — the window is allowed to run a minute long.
+ */
+const PRUNE_INTERVAL_MS = 60_000;
+
+function metricsOf(value: Prisma.JsonValue): Record<string, number> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
+  const metrics: Record<string, number> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (typeof item === 'number' && Number.isFinite(item)) metrics[key] = item;
+  }
+  return metrics;
+}
+
+function toSample(row: { at: Date; state: string; latencyMs: number | null; metrics: Prisma.JsonValue }): CollectorSample {
+  return {
+    at: row.at.toISOString(),
+    state: row.state,
+    latencyMs: row.latencyMs,
+    metrics: metricsOf(row.metrics),
+  };
+}
+
+class PostgresCollectorRepository<TSnapshot> implements CollectorRepository<TSnapshot> {
+  private lastPrunedAt = 0;
+
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly namespace: string,
+  ) {}
+
+  async init(): Promise<void> {
+    await this.prisma.$connect();
+  }
+
+  async latestAll(): Promise<CollectorSnapshot<TSnapshot>[]> {
+    const rows = await this.prisma.collectorSnapshot.findMany({ where: { namespace: this.namespace } });
+    return rows.map((row) => ({
+      subjectId: row.subjectId,
+      at: row.at.toISOString(),
+      snapshot: fromJson<TSnapshot>(row.data),
+    }));
+  }
+
+  async record(
+    entry: CollectorSnapshot<TSnapshot>,
+    sample: CollectorSample | null,
+    retainSince: string,
+  ): Promise<void> {
+    const at = new Date(entry.at);
+    await this.prisma.collectorSnapshot.upsert({
+      where: { namespace_subjectId: { namespace: this.namespace, subjectId: entry.subjectId } },
+      create: {
+        namespace: this.namespace,
+        subjectId: entry.subjectId,
+        at,
+        data: toJson(entry.snapshot),
+      },
+      update: { at, data: toJson(entry.snapshot) },
+    });
+
+    if (sample) {
+      await this.prisma.collectorSample.create({
+        data: {
+          namespace: this.namespace,
+          subjectId: entry.subjectId,
+          at: new Date(sample.at),
+          state: sample.state,
+          latencyMs: sample.latencyMs === null ? null : Math.round(sample.latencyMs),
+          metrics: toJson(sample.metrics),
+        },
+      });
+    }
+
+    if (Date.now() - this.lastPrunedAt >= PRUNE_INTERVAL_MS) {
+      this.lastPrunedAt = Date.now();
+      await this.prisma.collectorSample.deleteMany({
+        where: { namespace: this.namespace, at: { lt: new Date(retainSince) } },
+      });
+    }
+  }
+
+  async series(subjectId: string, since: string): Promise<CollectorSample[]> {
+    const rows = await this.prisma.collectorSample.findMany({
+      where: { namespace: this.namespace, subjectId, at: { gte: new Date(since) } },
+      orderBy: { at: 'asc' },
+    });
+    return rows.map(toSample);
+  }
+
+  async allSeries(since: string): Promise<Record<string, CollectorSample[]>> {
+    const rows = await this.prisma.collectorSample.findMany({
+      where: { namespace: this.namespace, at: { gte: new Date(since) } },
+      orderBy: { at: 'asc' },
+    });
+    const series: Record<string, CollectorSample[]> = {};
+    for (const row of rows) (series[row.subjectId] ??= []).push(toSample(row));
+    return series;
+  }
+
+  async forget(subjectId: string): Promise<void> {
+    await this.prisma.$transaction([
+      this.prisma.collectorSnapshot.deleteMany({ where: { namespace: this.namespace, subjectId } }),
+      this.prisma.collectorSample.deleteMany({ where: { namespace: this.namespace, subjectId } }),
+    ]);
+  }
+
+  async flush(): Promise<void> {
+    // Every write is already durable here; nothing is buffered.
+  }
+}
+
+function managedService(row: {
+  id: string;
+  name: string;
+  description: string;
+  script: string;
+  enabled: boolean;
+  executionMode: string;
+  intervalSeconds: number;
+  timeoutSeconds: number;
+  status: string;
+  lastHeartbeatAt: Date | null;
+  lastStartedAt: Date | null;
+  lastFinishedAt: Date | null;
+  nextRunAt: Date | null;
+  lastError: string | null;
+  lastResult: Prisma.JsonValue | null;
+  updatedAt: Date;
+  updatedBy: string | null;
+}): ManagedService {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    script: row.script,
+    enabled: row.enabled,
+    executionMode: executionMode(row.executionMode),
+    intervalSeconds: row.intervalSeconds,
+    timeoutSeconds: row.timeoutSeconds,
+    status: serviceStatus(row.status),
+    lastHeartbeatAt: row.lastHeartbeatAt?.toISOString() ?? null,
+    lastStartedAt: row.lastStartedAt?.toISOString() ?? null,
+    lastFinishedAt: row.lastFinishedAt?.toISOString() ?? null,
+    nextRunAt: row.nextRunAt?.toISOString() ?? null,
+    lastError: row.lastError,
+    lastResult: row.lastResult === null ? null : fromJson<Record<string, unknown>>(row.lastResult),
+    updatedAt: row.updatedAt.toISOString(),
+    updatedBy: row.updatedBy,
+  };
+}
+
+class PostgresServiceControlRepository implements ServiceControlRepository {
+  constructor(private readonly prisma: PrismaClient) {}
+
+  async init(): Promise<void> {
+    await this.prisma.$connect();
+  }
+
+  async list(): Promise<ManagedService[]> {
+    const rows = await this.prisma.serviceDefinition.findMany({ orderBy: { name: 'asc' } });
+    return rows.map(managedService);
+  }
+
+  async get(id: string): Promise<ManagedService | null> {
+    const row = await this.prisma.serviceDefinition.findUnique({ where: { id } });
+    return row ? managedService(row) : null;
+  }
+
+  async update(
+    id: string,
+    patch: { enabled?: boolean; executionMode?: ServiceExecutionMode; intervalSeconds?: number },
+    actor: string,
+  ): Promise<ManagedService | null> {
+    const exists = await this.prisma.serviceDefinition.findUnique({ where: { id }, select: { id: true } });
+    if (!exists) return null;
+    const row = await this.prisma.serviceDefinition.update({
+      where: { id },
+      data: {
+        ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
+        ...(patch.executionMode === undefined ? {} : { executionMode: patch.executionMode }),
+        ...(patch.intervalSeconds === undefined ? {} : { intervalSeconds: patch.intervalSeconds }),
+        ...(patch.executionMode === 'on_demand'
+          ? { nextRunAt: null }
+          : patch.executionMode === 'scheduled'
+            ? { nextRunAt: new Date() }
+            : {}),
+        updatedBy: actor,
+      },
+    });
+    return managedService(row);
+  }
+
+  async requestRun(serviceId: string, actor: string): Promise<string | null> {
+    return this.prisma.$transaction(async (tx) => {
+      const service = await tx.serviceDefinition.findUnique({ where: { id: serviceId }, select: { id: true } });
+      if (!service) return null;
+      const pending = await tx.serviceCommand.findFirst({
+        where: { serviceId, status: { in: ['pending', 'claimed'] } },
+        orderBy: { requestedAt: 'asc' },
+      });
+      if (pending) return pending.id;
+      const command = await tx.serviceCommand.create({
+        data: {
+          id: randomUUID(),
+          serviceId,
+          requestedAt: new Date(),
+          requestedBy: actor,
+          status: 'pending',
+        },
+      });
+      return command.id;
+    });
+  }
+
+  async listRuns(serviceId: string, limit: number): Promise<ServiceRun[]> {
+    const rows = await this.prisma.serviceRunRecord.findMany({
+      where: { serviceId },
+      orderBy: { startedAt: 'desc' },
+      take: limit,
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      serviceId: row.serviceId,
+      trigger: runTrigger(row.trigger),
+      status:
+        row.status === 'running' || row.status === 'succeeded' || row.status === 'failed'
+          ? row.status
+          : 'idle',
+      startedAt: row.startedAt.toISOString(),
+      finishedAt: row.finishedAt?.toISOString() ?? null,
+      durationMs: row.durationMs,
+      result: row.result === null ? null : fromJson<Record<string, unknown>>(row.result),
+      error: row.error,
+    }));
+  }
+}
+
 class PostgresAuditRepository implements AuditRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
@@ -427,6 +704,9 @@ export interface PostgresRepositories {
   ucm: UcmRepository;
   voiceQuality: VoiceQualityRepository;
   audit: AuditRepository;
+  services: ServiceControlRepository;
+  /** One collector store per feature, namespaced by feature id. */
+  collector<TSnapshot>(namespace: string): CollectorRepository<TSnapshot>;
   disconnect(): Promise<void>;
 }
 
@@ -441,6 +721,8 @@ export function createPostgresRepositories(connectionString: string, dataDir: st
     ucm: new PostgresUcmRepository(prisma),
     voiceQuality: new PostgresVoiceQualityRepository(prisma),
     audit: new PostgresAuditRepository(prisma),
+    services: new PostgresServiceControlRepository(prisma),
+    collector: <TSnapshot>(namespace: string) => new PostgresCollectorRepository<TSnapshot>(prisma, namespace),
     disconnect: () => prisma.$disconnect(),
   };
 }

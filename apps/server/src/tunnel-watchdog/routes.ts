@@ -4,6 +4,8 @@ import { z } from 'zod';
 import type { TunnelWatchdogService } from './service.js';
 import { TunnelNotFoundError, TunnelProbeNotFoundError } from './service.js';
 import { requireAuth, requireRole } from '../auth/middleware.js';
+import { ManualCollectThrottledError } from '../collectors/store.js';
+import type { CollectorSeriesResponse } from '@noc/shared';
 import type { SettingsService } from '../settings/service.js';
 
 const tunnelInputSchema = z
@@ -24,6 +26,14 @@ function isHostname(value: string): boolean {
       /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(label),
   );
 }
+
+/** Optional `?windowSeconds=` on a history read; the service clamps it to retention. */
+const windowSchema = z
+  .string()
+  .regex(/^\d+$/)
+  .transform(Number)
+  .refine((value) => value >= 60 && value <= 86_400)
+  .optional();
 
 const probeInputSchema = z
   .object({
@@ -210,12 +220,48 @@ export function createTunnelWatchdogRouter(
     }
   });
 
-  router.post('/tunnels/:id/poll', requireRole('operator'), async (req, res, next) => {
+  /** The stored per-check window. Reads never ping anything. */
+  router.get('/tunnels/:id/history', async (req, res, next) => {
     try {
-      res.json({ status: await watchdog.poll(req.params.id ?? '') });
+      const tunnelId = req.params.id ?? '';
+      const parsed = windowSchema.safeParse(req.query.windowSeconds);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: 'invalid_request',
+          message: 'windowSeconds must be a whole number of seconds between 60 and 86400',
+        });
+      }
+      const history = await watchdog.history(tunnelId, parsed.data);
+      const payload: CollectorSeriesResponse = { subjectId: tunnelId, ...history };
+      res.json(payload);
     } catch (error) {
       if (error instanceof TunnelNotFoundError) {
         return res.status(404).json({ error: 'not_found', message: error.message });
+      }
+      next(error);
+    }
+  });
+
+  /**
+   * Runs the checks now rather than waiting for the next cycle. Throttled per
+   * tunnel so a refresh loop cannot turn into a ping flood.
+   */
+  router.post('/tunnels/:id/collect', requireRole('operator'), async (req, res, next) => {
+    try {
+      res.json({ status: await watchdog.collectNow(req.params.id ?? '') });
+    } catch (error) {
+      if (error instanceof TunnelNotFoundError) {
+        return res.status(404).json({ error: 'not_found', message: error.message });
+      }
+      if (error instanceof ManualCollectThrottledError) {
+        return res
+          .set('Retry-After', String(error.retryAfterSeconds))
+          .status(429)
+          .json({
+            error: 'too_soon',
+            message: `This tunnel was just checked. Try again in ${error.retryAfterSeconds}s.`,
+            retryAfterSeconds: error.retryAfterSeconds,
+          });
       }
       next(error);
     }

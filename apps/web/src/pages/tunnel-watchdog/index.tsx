@@ -9,7 +9,13 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { History, Loader2, Maximize2, Minimize2, Plus, RefreshCw, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
-import type { TunnelProbe, TunnelProbeInput, TunnelWatchdog, TunnelWatchdogInput } from '@noc/shared';
+import type {
+  TunnelProbe,
+  TunnelProbeInput,
+  TunnelWatchdog,
+  TunnelWatchdogInput,
+  TunnelWatchdogResponse,
+} from '@noc/shared';
 import { PageHeader } from '@/components/layout/page-header';
 import { EmptyState } from '@/components/empty-state';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -20,6 +26,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { api } from '@/lib/api';
+import { useCollectorRefetchInterval } from '@/hooks/use-collector-refresh';
 import { useAuth } from '@/lib/auth';
 import { HistoryView } from './history-view';
 import { LiveView } from './live-view';
@@ -51,7 +58,7 @@ export function TunnelWatchdogPage() {
   const watchdog = useQuery({
     queryKey: ['tunnel-watchdog'],
     queryFn: api.tunnelWatchdog,
-    refetchInterval: 15_000,
+    refetchInterval: useCollectorRefetchInterval<TunnelWatchdogResponse>(),
   });
   const branches = useQuery({ queryKey: ['branches'], queryFn: api.branches });
   const canEdit = can('admin');
@@ -123,10 +130,11 @@ export function TunnelWatchdogPage() {
     }
   }
 
-  async function poll(tunnel: TunnelWatchdog) {
+  /** Asks the server to run this tunnel's checks now instead of waiting. */
+  async function collectNow(tunnel: TunnelWatchdog) {
     setPollingId(tunnel.id);
     try {
-      await api.pollTunnel(tunnel.id);
+      await api.collectTunnel(tunnel.id);
       await queryClient.invalidateQueries({ queryKey: ['tunnel-watchdog'] });
       toast.success(`${tunnel.name} checks completed`);
     } catch (error) {
@@ -297,7 +305,7 @@ export function TunnelWatchdogPage() {
             removingId={removingId}
             removingProbeId={removingProbeId}
             onEdit={openEdit}
-            onPoll={(tunnel) => void poll(tunnel)}
+            onPoll={(tunnel) => void collectNow(tunnel)}
             onToggle={(tunnel) => void toggle(tunnel)}
             onAddProbe={openAddProbe}
             onEditProbe={openEditProbe}

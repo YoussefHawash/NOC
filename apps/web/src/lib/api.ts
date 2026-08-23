@@ -3,15 +3,21 @@ import type {
   Branch,
   BranchInput,
   BranchesResponse,
+  CollectorSeriesResponse,
   SidebarLayout,
   FeatureState,
   FeaturesResponse,
   PingResult,
   PortCheckResult,
   SessionInfo,
+  ServicesResponse,
+  ServiceRun,
+  ManagedService,
+  UpdateServiceRequest,
   SettingValue,
   SnmpDevice,
   SnmpAgentInstallResult,
+  SnmpDeviceDetailResponse,
   SnmpDeviceInput,
   SnmpDeviceStatus,
   SnmpDevicesResponse,
@@ -87,6 +93,20 @@ export const api = {
 
   features: () => request<FeaturesResponse>('/settings/features'),
 
+  services: () => request<ServicesResponse>('/services'),
+
+  updateService: (id: string, payload: UpdateServiceRequest) =>
+    request<{ service: ManagedService }>(`/services/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  runService: (id: string) =>
+    request<{ commandId: string; message: string }>(`/services/${id}/run`, { method: 'POST' }),
+
+  serviceRuns: (id: string, limit = 20) =>
+    request<{ runs: ServiceRun[] }>(`/services/${id}/runs?limit=${limit}`),
+
   updateFeature: (id: string, payload: { values?: Record<string, SettingValue>; enabled?: boolean }) =>
     request<{ state: FeatureState }>(`/settings/features/${id}`, {
       method: 'PUT',
@@ -132,10 +152,16 @@ export const api = {
   deleteTunnel: (id: string) =>
     request<void>(`/tunnel-watchdog/tunnels/${id}`, { method: 'DELETE' }),
 
-  pollTunnel: (id: string) =>
-    request<{ status: TunnelWatchdogStatus }>(`/tunnel-watchdog/tunnels/${id}/poll`, {
+  /** Asks the server to run this tunnel's checks now. Throttled server-side. */
+  collectTunnel: (id: string) =>
+    request<{ status: TunnelWatchdogStatus }>(`/tunnel-watchdog/tunnels/${id}/collect`, {
       method: 'POST',
     }),
+
+  tunnelHistory: (id: string, windowSeconds?: number) =>
+    request<CollectorSeriesResponse>(
+      `/tunnel-watchdog/tunnels/${id}/history${windowQuery(windowSeconds)}`,
+    ),
 
   createTunnelProbe: (tunnelId: string, input: TunnelProbeInput) =>
     request<{ probe: TunnelProbe }>(`/tunnel-watchdog/tunnels/${tunnelId}/probes`, {
@@ -168,8 +194,12 @@ export const api = {
 
   deleteUcm: (id: string) => request<void>(`/ucm/appliances/${id}`, { method: 'DELETE' }),
 
-  pollUcm: (id: string) =>
-    request<{ status: UcmApplianceStatus }>(`/ucm/appliances/${id}/poll`, { method: 'POST' }),
+  /** Asks the server to refresh this UCM now. Throttled server-side. */
+  collectUcm: (id: string) =>
+    request<{ status: UcmApplianceStatus }>(`/ucm/appliances/${id}/collect`, { method: 'POST' }),
+
+  ucmHistory: (id: string, windowSeconds?: number) =>
+    request<CollectorSeriesResponse>(`/ucm/appliances/${id}/history${windowQuery(windowSeconds)}`),
 
   voiceQuality: (params: URLSearchParams) =>
     request<VoiceQualityResponse>(`/voice-quality?${params.toString()}`),
@@ -201,8 +231,7 @@ export const api = {
   installLocalSnmpAgent: () =>
     request<SnmpAgentInstallResult>('/snmp/agent/install', { method: 'POST' }),
 
-  snmpDevice: (id: string) =>
-    request<{ device: SnmpDevice; status: SnmpDeviceStatus }>(`/snmp/devices/${id}`),
+  snmpDevice: (id: string) => request<SnmpDeviceDetailResponse>(`/snmp/devices/${id}`),
 
   createSnmpDevice: (input: SnmpDeviceInput) =>
     request<{ device: SnmpDevice }>('/snmp/devices', { method: 'POST', body: JSON.stringify(input) }),
@@ -212,8 +241,12 @@ export const api = {
 
   deleteSnmpDevice: (id: string) => request<void>(`/snmp/devices/${id}`, { method: 'DELETE' }),
 
-  pollSnmpDevice: (id: string) =>
-    request<{ status: SnmpDeviceStatus }>(`/snmp/devices/${id}/poll`, { method: 'POST' }),
+  /** Asks the server to poll this device now. Throttled server-side. */
+  collectSnmpDevice: (id: string) =>
+    request<{ status: SnmpDeviceStatus }>(`/snmp/devices/${id}/collect`, { method: 'POST' }),
+
+  snmpDeviceHistory: (id: string, windowSeconds?: number) =>
+    request<CollectorSeriesResponse>(`/snmp/devices/${id}/history${windowQuery(windowSeconds)}`),
 
   testSnmpDevice: (id: string) =>
     request<{ ok: boolean; message: string; latencyMs: number | null; system: SnmpSystemInfo }>(
@@ -249,6 +282,20 @@ export const api = {
 
   deleteSnmpMib: (id: string) => request<void>(`/snmp/mibs/${id}`, { method: 'DELETE' }),
 };
+
+function windowQuery(windowSeconds: number | undefined): string {
+  return windowSeconds === undefined ? '' : `?windowSeconds=${windowSeconds}`;
+}
+
+/**
+ * Every status page reads on the collector's own cadence: there is no point
+ * asking more often than the server writes, and no reason to ask less. Kept
+ * above a floor so a very short interval cannot turn the browser into a
+ * polling loop of its own.
+ */
+export function collectorRefetchMs(intervalSeconds: number | undefined): number {
+  return Math.max(10, intervalSeconds ?? 60) * 1000;
+}
 
 /** Full-page redirect into the Microsoft sign-in flow. */
 export function startSsoLogin(returnTo = window.location.origin): void {

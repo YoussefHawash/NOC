@@ -11,10 +11,13 @@ import {
   SNMP_PRIV_PROTOCOLS,
   SNMP_SECURITY_LEVELS,
   SNMP_VERSIONS,
+  type CollectorSeriesResponse,
+  type SnmpDeviceDetailResponse,
   type SnmpDevicesResponse,
 } from '@noc/shared';
 import { requireAuth, requireRole } from '../auth/middleware.js';
 import { logger } from '../config/logger.js';
+import { ManualCollectThrottledError } from '../collectors/store.js';
 import { MibParseError, mibModuleName } from './mib-library.js';
 import { STARTER_OBJECTS } from './presets.js';
 import { SnmpAgentInstallError, SnmpDeviceNotFoundError, type SnmpService } from './service.js';
@@ -72,6 +75,14 @@ const objectSchema = z.object({
   unit: z.string().max(24).nullable().optional(),
   description: z.string().max(2000).nullable().optional(),
 });
+
+/** Optional `?windowSeconds=` on a history read; the service clamps it to retention. */
+const windowSchema = z
+  .string()
+  .regex(/^\d+$/)
+  .transform(Number)
+  .refine((value) => value >= 60 && value <= 86_400)
+  .optional();
 
 const mibUploadSchema = z.object({
   fileName: z.string().trim().min(1).max(200),
@@ -237,7 +248,12 @@ export function createSnmpRouter(snmp: SnmpService): Router {
     try {
       const device = await snmp.getDevice(req.params.id ?? '');
       if (!device) return res.status(404).json({ error: 'not_found', message: 'Device not found' });
-      res.json({ device, status: snmp.statusFor(device.id) });
+      const payload: SnmpDeviceDetailResponse = {
+        device,
+        status: snmp.statusFor(device.id),
+        poller: await snmp.pollerInfo(),
+      };
+      res.json(payload);
     } catch (error) {
       next(error);
     }
@@ -309,10 +325,47 @@ export function createSnmpRouter(snmp: SnmpService): Router {
     }
   });
 
-  router.post('/devices/:id/poll', requireRole('operator'), async (req, res, next) => {
+  /**
+   * The stored sample window. Reads never touch the device — the poller filled
+   * this on its own schedule.
+   */
+  router.get('/devices/:id/history', async (req, res, next) => {
     try {
-      res.json({ status: await snmp.pollNow(req.params.id ?? '') });
+      const deviceId = req.params.id ?? '';
+      const parsed = windowSchema.safeParse(req.query.windowSeconds);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: 'invalid_request',
+          message: 'windowSeconds must be a whole number of seconds between 60 and 86400',
+        });
+      }
+      const history = await snmp.history(deviceId, parsed.data);
+      const payload: CollectorSeriesResponse = { subjectId: deviceId, ...history };
+      res.json(payload);
     } catch (error) {
+      next(error);
+    }
+  });
+
+  /**
+   * Runs a collection now rather than waiting for the next cycle. This is the
+   * only path from the browser that reaches a device, and it is throttled per
+   * device so a refresh loop cannot turn into a flood.
+   */
+  router.post('/devices/:id/collect', requireRole('operator'), async (req, res, next) => {
+    try {
+      res.json({ status: await snmp.collectNow(req.params.id ?? '') });
+    } catch (error) {
+      if (error instanceof ManualCollectThrottledError) {
+        return res
+          .set('Retry-After', String(error.retryAfterSeconds))
+          .status(429)
+          .json({
+            error: 'too_soon',
+            message: `This device was just collected. Try again in ${error.retryAfterSeconds}s.`,
+            retryAfterSeconds: error.retryAfterSeconds,
+          });
+      }
       next(error);
     }
   });
@@ -322,6 +375,16 @@ export function createSnmpRouter(snmp: SnmpService): Router {
       const result = await snmp.probe(req.params.id ?? '');
       res.json(result);
     } catch (error) {
+      if (error instanceof ManualCollectThrottledError) {
+        return res
+          .set('Retry-After', String(error.retryAfterSeconds))
+          .status(429)
+          .json({
+            error: 'too_soon',
+            message: `This device was just tested. Try again in ${error.retryAfterSeconds}s.`,
+            retryAfterSeconds: error.retryAfterSeconds,
+          });
+      }
       next(error);
     }
   });

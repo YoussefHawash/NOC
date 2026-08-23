@@ -23,6 +23,7 @@ import type {
   UcmAppliance,
   UcmApplianceInput,
   UcmApplianceStatus,
+  UcmFleetResponse,
   UcmReachability,
 } from '@noc/shared';
 import { EmptyState } from '@/components/empty-state';
@@ -36,6 +37,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { api } from '@/lib/api';
+import { useCollectorRefetchInterval } from '@/hooks/use-collector-refresh';
 import { useAuth } from '@/lib/auth';
 
 const EMPTY_DRAFT: UcmApplianceInput = {
@@ -51,7 +53,11 @@ const EMPTY_DRAFT: UcmApplianceInput = {
 export function UcmPage() {
   const queryClient = useQueryClient();
   const { can } = useAuth();
-  const fleet = useQuery({ queryKey: ['ucm'], queryFn: api.ucmFleet, refetchInterval: 30_000 });
+  const fleet = useQuery({
+    queryKey: ['ucm'],
+    queryFn: api.ucmFleet,
+    refetchInterval: useCollectorRefetchInterval<UcmFleetResponse>(),
+  });
   const branches = useQuery({ queryKey: ['branches'], queryFn: api.branches });
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -114,10 +120,11 @@ export function UcmPage() {
     }
   }
 
-  async function poll(appliance: UcmAppliance) {
+  /** Asks the server to refresh this UCM now instead of waiting for the cycle. */
+  async function collectNow(appliance: UcmAppliance) {
     setPollingId(appliance.id);
     try {
-      const { status } = await api.pollUcm(appliance.id);
+      const { status } = await api.collectUcm(appliance.id);
       await queryClient.invalidateQueries({ queryKey: ['ucm'] });
       if (status.state === 'online') toast.success(`${appliance.name} is online`);
       else toast.error(`${appliance.name} is offline${status.error ? `: ${status.error}` : ''}`);
@@ -296,7 +303,7 @@ export function UcmPage() {
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
                         {status.model ? <span className="rounded-md bg-primary px-2.5 py-1 text-xs font-semibold text-primary-foreground">{status.model}</span> : null}
-                        {canPoll ? <Button size="icon-sm" variant="ghost" aria-label={`Refresh ${appliance.name}`} disabled={pollingId === appliance.id || !appliance.enabled} onClick={() => void poll(appliance)}><RefreshCw className={pollingId === appliance.id ? 'animate-spin' : ''} /></Button> : null}
+                        {canPoll ? <Button size="icon-sm" variant="ghost" aria-label={`Refresh ${appliance.name}`} disabled={pollingId === appliance.id || !appliance.enabled} onClick={() => void collectNow(appliance)}><RefreshCw className={pollingId === appliance.id ? 'animate-spin' : ''} /></Button> : null}
                         {canEdit ? <Button size="icon-sm" variant="ghost" aria-label={`Edit ${appliance.name}`} onClick={() => openEdit(appliance)}><Pencil /></Button> : null}
                       </div>
                     </CardHeader>

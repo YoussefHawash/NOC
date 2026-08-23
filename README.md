@@ -2,8 +2,8 @@
 
 A Network Operations Center portal for monitoring many devices across many
 branches. This repository is the **foundation**: authentication, navigation,
-configuration and the feature system are done — the monitoring features are yours
-to build on top.
+configuration, an isolated Python service runner, and the feature system are in
+place — monitoring scripts can be added without coupling them to the web tier.
 
 - **[ARCHITECTURE.md](./ARCHITECTURE.md)** — how it works and why
 - **[CLAUDE.md](./CLAUDE.md)** — design guidelines and working agreement
@@ -23,6 +23,8 @@ to build on top.
   overrides and an audit log.
 - **PostgreSQL + Prisma** — production persistence for settings, inventory,
   monitoring configuration and audit history, with JSON storage as the local fallback.
+- **Isolated Python services** — independently scheduled 24/7 scripts with
+  heartbeats, stored results, editable cycle times, run history, and “Run now.”
 - **shadcn/ui + Tailwind v4** design system, dark by default, light supported.
 
 ## Quick start
@@ -64,6 +66,7 @@ loaded. Once SSO works, remove `SUPERADMIN_PASSWORD` to disable local sign-in.
 ```
 apps/server   Express API — auth, settings, feature backends
 apps/web      React SPA — shell, sidebar, settings, feature pages
+services      Python data plane — schedules scripts and writes durable results
 packages/shared  types + the feature registry
 packages/db      persistence contracts, storage, encryption
 ```
@@ -72,7 +75,8 @@ packages/db      persistence contracts, storage, encryption
 
 | Command | Does |
 | ------- | ---- |
-| `pnpm dev` | run API + web together |
+| `pnpm dev` | run API + web + Python service runner together |
+| `pnpm start:services` | run the isolated Python service runner |
 | `pnpm typecheck` | typecheck every workspace |
 | `pnpm build` | production build of the SPA |
 | `pnpm db:deploy` | apply committed Prisma migrations |

@@ -14,3 +14,6 @@ coverage/
 pnpm-debug.log*
 .pnpm-store/
 packages/db/generated/
+__pycache__/
+*.py[cod]
+.venv/

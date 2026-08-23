@@ -3,7 +3,12 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Loader2, Plus, RefreshCw, Trash2, Wifi } from 'lucide-react';
 import { toast } from 'sonner';
-import type { SnmpMibObjectDefinition, SnmpObjectInput, SnmpReading } from '@noc/shared';
+import type {
+  SnmpDeviceDetailResponse,
+  SnmpMibObjectDefinition,
+  SnmpObjectInput,
+  SnmpReading,
+} from '@noc/shared';
 import { PageHeader } from '@/components/layout/page-header';
 import { EmptyState } from '@/components/empty-state';
 import { StatusDot } from '@/components/status';
@@ -23,6 +28,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { api } from '@/lib/api';
+import { useCollectorRefetchInterval } from '@/hooks/use-collector-refresh';
 import { useAuth } from '@/lib/auth';
 import { DeviceForm } from './device-form';
 import { MibObjectTable, useMibModules } from './mib-library';
@@ -76,7 +82,7 @@ export function SnmpDevicePage() {
   const { data, isLoading, isError } = useQuery({
     queryKey: ['snmp-device', deviceId],
     queryFn: () => api.snmpDevice(deviceId),
-    refetchInterval: 30_000,
+    refetchInterval: useCollectorRefetchInterval<SnmpDeviceDetailResponse>(),
     enabled: deviceId !== '',
   });
 
@@ -99,10 +105,14 @@ export function SnmpDevicePage() {
     ]);
   }
 
-  async function pollNow() {
+  /**
+   * Asks the server to run a cycle for this device now, rather than waiting for
+   * the next scheduled one. The page still renders what the store holds.
+   */
+  async function collectNow() {
     setBusy('poll');
     try {
-      const { status } = await api.pollSnmpDevice(deviceId);
+      const { status } = await api.collectSnmpDevice(deviceId);
       await refresh();
       if (status.state === 'ok') toast.success(`Collected in ${status.latencyMs}ms`);
       else toast.error(status.error ?? 'The device did not answer');
@@ -238,7 +248,7 @@ export function SnmpDevicePage() {
                   {busy === 'test' ? <Loader2 className="animate-spin" /> : <Wifi />}
                   Test
                 </Button>
-                <Button onClick={() => void pollNow()} disabled={busy !== null}>
+                <Button onClick={() => void collectNow()} disabled={busy !== null}>
                   {busy === 'poll' ? <Loader2 className="animate-spin" /> : <RefreshCw />}
                   Poll now
                 </Button>

@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import type { CollectorSeriesResponse } from '@noc/shared';
 import { requireAuth, requireRole } from '../auth/middleware.js';
+import { ManualCollectThrottledError } from '../collectors/store.js';
 import type { SettingsService } from '../settings/service.js';
 import type { UcmService } from './service.js';
 import { UcmNotFoundError } from './service.js';
@@ -9,6 +11,14 @@ const endpointSchema = z.string().trim().url().refine((value) => {
   const url = new URL(value);
   return (url.protocol === 'http:' || url.protocol === 'https:') && url.pathname !== '/';
 }, 'Enter a full HTTP(S) API URL, including /api');
+
+/** Optional `?windowSeconds=` on a history read; the service clamps it to retention. */
+const windowSchema = z
+  .string()
+  .regex(/^\d+$/)
+  .transform(Number)
+  .refine((value) => value >= 60 && value <= 86_400)
+  .optional();
 
 const inputSchema = z.object({
   name: z.string().trim().min(1, 'Enter a UCM name').max(100),
@@ -101,12 +111,48 @@ export function createUcmRouter(settings: SettingsService, ucm: UcmService): Rou
     }
   });
 
-  router.post('/appliances/:id/poll', requireRole('operator'), async (req, res, next) => {
+  /** The stored sample window. Reads never call the appliance. */
+  router.get('/appliances/:id/history', async (req, res, next) => {
     try {
-      res.json({ status: await ucm.poll(req.params.id ?? '') });
+      const ucmId = req.params.id ?? '';
+      const parsed = windowSchema.safeParse(req.query.windowSeconds);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: 'invalid_request',
+          message: 'windowSeconds must be a whole number of seconds between 60 and 86400',
+        });
+      }
+      const history = await ucm.history(ucmId, parsed.data);
+      const payload: CollectorSeriesResponse = { subjectId: ucmId, ...history };
+      res.json(payload);
     } catch (error) {
       if (error instanceof UcmNotFoundError) {
         return res.status(404).json({ error: 'not_found', message: error.message });
+      }
+      next(error);
+    }
+  });
+
+  /**
+   * Refreshes one UCM now rather than waiting for the next cycle. Throttled per
+   * appliance so a refresh loop cannot turn into a burst of API calls.
+   */
+  router.post('/appliances/:id/collect', requireRole('operator'), async (req, res, next) => {
+    try {
+      res.json({ status: await ucm.collectNow(req.params.id ?? '') });
+    } catch (error) {
+      if (error instanceof UcmNotFoundError) {
+        return res.status(404).json({ error: 'not_found', message: error.message });
+      }
+      if (error instanceof ManualCollectThrottledError) {
+        return res
+          .set('Retry-After', String(error.retryAfterSeconds))
+          .status(429)
+          .json({
+            error: 'too_soon',
+            message: `This UCM was just refreshed. Try again in ${error.retryAfterSeconds}s.`,
+            retryAfterSeconds: error.retryAfterSeconds,
+          });
       }
       next(error);
     }

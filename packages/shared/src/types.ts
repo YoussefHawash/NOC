@@ -192,6 +192,66 @@ export interface UpdateSettingsRequest {
 }
 
 /* ------------------------------------------------------------------ */
+/* Isolated services                                                   */
+/* ------------------------------------------------------------------ */
+
+export type ManagedServiceStatus =
+  | 'idle'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'disabled'
+  | 'stale';
+
+export type ServiceRunTrigger = 'scheduled' | 'manual';
+export type ServiceExecutionMode = 'scheduled' | 'on_demand';
+
+/** Runtime state written by the isolated Python service runner. */
+export interface ManagedService {
+  id: string;
+  name: string;
+  description: string;
+  script: string;
+  enabled: boolean;
+  executionMode: ServiceExecutionMode;
+  intervalSeconds: number;
+  timeoutSeconds: number;
+  status: ManagedServiceStatus;
+  lastHeartbeatAt: string | null;
+  lastStartedAt: string | null;
+  lastFinishedAt: string | null;
+  nextRunAt: string | null;
+  lastError: string | null;
+  /** Service-specific summary. Raw credentials and secrets are never stored here. */
+  lastResult: Record<string, unknown> | null;
+  updatedAt: string;
+  updatedBy: string | null;
+}
+
+export interface ServiceRun {
+  id: string;
+  serviceId: string;
+  trigger: ServiceRunTrigger;
+  status: Exclude<ManagedServiceStatus, 'disabled' | 'stale'>;
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number | null;
+  result: Record<string, unknown> | null;
+  error: string | null;
+}
+
+export interface ServicesResponse {
+  services: ManagedService[];
+  runnerStaleAfterSeconds: number;
+}
+
+export interface UpdateServiceRequest {
+  enabled?: boolean;
+  executionMode?: ServiceExecutionMode;
+  intervalSeconds?: number;
+}
+
+/* ------------------------------------------------------------------ */
 /* Branch inventory                                                    */
 /* ------------------------------------------------------------------ */
 
@@ -293,6 +353,40 @@ export interface VoiceQualityResponse {
   page: number;
   pageSize: number;
   thresholds: { poor: number; fair: number; good: number };
+}
+
+/* ------------------------------------------------------------------ */
+/* Collectors                                                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One point in a collector's high-resolution series.
+ *
+ * Deliberately small. The browser never triggers a collection to read a value:
+ * every poller writes its result here on its own schedule and the read API
+ * serves what is stored, so this shape is written once per subject per cycle
+ * and must stay cheap to persist.
+ */
+export interface CollectorSample {
+  at: string;
+  /** The feature's own reachability state, e.g. `ok`, `down`, `up`, `online`. */
+  state: string;
+  latencyMs: number | null;
+  /**
+   * Numeric metrics keyed by a stable id — an SNMP object id, a probe id.
+   * Non-numeric readings are not sampled; they live in the latest snapshot.
+   */
+  metrics: Record<string, number>;
+}
+
+/** The stored series for one subject, oldest sample first. */
+export interface CollectorSeriesResponse {
+  subjectId: string;
+  samples: CollectorSample[];
+  /** How long samples are kept, so the UI can label the window honestly. */
+  retentionSeconds: number;
+  /** The collector's cycle interval — the expected gap between samples. */
+  intervalSeconds: number;
 }
 
 /* ------------------------------------------------------------------ */
@@ -626,6 +720,13 @@ export interface SnmpPollerInfo {
 export interface SnmpDevicesResponse {
   devices: SnmpDevice[];
   statuses: Record<string, SnmpDeviceStatus>;
+  poller: SnmpPollerInfo;
+}
+
+export interface SnmpDeviceDetailResponse {
+  device: SnmpDevice;
+  status: SnmpDeviceStatus;
+  /** So the page can read on the collector's cadence and date what it shows. */
   poller: SnmpPollerInfo;
 }
 

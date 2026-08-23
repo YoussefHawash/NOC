@@ -10,11 +10,13 @@
     "pnpm": ">=10"
   },
   "scripts": {
-    "dev": "concurrently -n server,web -c cyan,magenta \"pnpm dev:server\" \"pnpm dev:web\"",
+    "dev": "concurrently -n server,web,services -c cyan,magenta,green \"pnpm dev:server\" \"pnpm dev:web\" \"pnpm dev:services\"",
     "dev:server": "pnpm --filter @noc/server dev",
     "dev:web": "pnpm --filter @noc/web dev",
+    "dev:services": "python3 -m services",
     "build": "pnpm --filter @noc/web build",
     "start": "pnpm --filter @noc/server start",
+    "start:services": "python3 -m services",
     "typecheck": "pnpm -r typecheck",
     "lint": "pnpm -r --if-present lint",
     "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules apps/web/dist packages/db/generated",

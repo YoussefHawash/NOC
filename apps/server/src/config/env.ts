@@ -51,7 +51,10 @@ const schema = z.object({
   SETTINGS_ENCRYPTION_KEY: z.string().optional(),
 
   /** When set, Prisma/PostgreSQL replaces the local JSON repositories. */
-  DATABASE_URL: z.string().url().optional(),
+  DATABASE_URL: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.string().url().optional(),
+  ),
 
   // Relative paths resolve against the repo root, not the server's cwd, so
   // `DATA_DIR=./data` means the same thing however the process was started.
