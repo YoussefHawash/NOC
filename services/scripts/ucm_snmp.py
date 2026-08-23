@@ -1,11 +1,31 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from services.scripts.snmp_client import SnmpSession, number, rendered_value
 
 
+@dataclass(frozen=True)
+class UcmMibProfile:
+    enterprise: str
+    calls: dict[str, str]
+    system: dict[str, str]
+    network: dict[str, str]
+    extension_table: str
+    extension_columns: dict[int, str]
+    trunk_table: str
+    trunk_columns: dict[int, str]
+    attack_table: str
+    attack_columns: dict[int, str]
+
+
+def oid_map(enterprise: str, definitions: dict[str, str]) -> dict[str, str]:
+    return {key: f"{enterprise}.{suffix}" for key, suffix in definitions.items()}
+
+
 ENTERPRISE = "1.3.6.1.4.1.22736.2"
+LEGACY_ENTERPRISE = "1.3.6.1.4.1.12581.2"
 
 CALL_OIDS = {
     "total": f"{ENTERPRISE}.1.1.0",
@@ -58,6 +78,49 @@ NETWORK_OIDS = {
 EXTENSION_TABLE = f"{ENTERPRISE}.4.1.1"
 TRUNK_TABLE = f"{ENTERPRISE}.5.1.1"
 ATTACK_TABLE = f"{ENTERPRISE}.6.1.1"
+
+MODERN_PROFILE = UcmMibProfile(
+    enterprise=ENTERPRISE,
+    calls=CALL_OIDS,
+    system=SYSTEM_OIDS,
+    network=NETWORK_OIDS,
+    extension_table=EXTENSION_TABLE,
+    extension_columns={1: "id", 2: "port", 3: "extension", 4: "status", 5: "voicemail", 6: "type"},
+    trunk_table=TRUNK_TABLE,
+    trunk_columns={1: "id", 2: "name", 3: "type", 4: "port", 5: "status", 6: "host", 7: "username"},
+    attack_table=ATTACK_TABLE,
+    attack_columns={1: "id", 2: "at", 3: "port", 4: "ipAddress", 5: "protocol"},
+)
+
+LEGACY_PROFILE = UcmMibProfile(
+    enterprise=LEGACY_ENTERPRISE,
+    calls=oid_map(LEGACY_ENTERPRISE, {
+        "total": "1.1.0", "internal": "1.2.0", "outbound": "1.3.0", "inbound": "1.4.0",
+        "answered": "1.5.0", "failed": "1.6.0", "busy": "1.7.0", "unanswered": "1.8.0",
+    }),
+    system=oid_map(LEGACY_ENTERPRISE, {
+        "model": "2.1.0", "hardwareVersion": "2.2.0", "firmwareVersion": "2.3.0",
+        "serialNumber": "2.4.0", "uptime": "2.5.0", "diskUsage": "2.6.0",
+        "memoryUsage": "2.7.0", "averageCpuLoad": "2.8.0", "concurrent": "2.9.0",
+        "hostName": "2.10.0",
+    }),
+    network=oid_map(LEGACY_ENTERPRISE, {
+        "lanStatus": "3.1.0", "lanMac": "3.2.0", "lanIpAddress": "3.3.0",
+        "lanSubnetMask": "3.4.0", "lanGateway": "3.5.0", "lanConnectionType": "3.6.0",
+        "lanPrimaryDns": "3.7.0", "wanStatus": "3.8.0", "wanMac": "3.9.0",
+        "wanIpAddress": "3.10.0", "wanSubnetMask": "3.11.0", "wanGateway": "3.12.0",
+        "wanConnectionType": "3.13.0", "wanPrimaryDns": "3.14.0",
+    }),
+    extension_table=f"{LEGACY_ENTERPRISE}.4.1.1",
+    extension_columns={1: "id", 2: "extension", 3: "status", 4: "voicemail", 5: "type"},
+    trunk_table=f"{LEGACY_ENTERPRISE}.5.1.1",
+    trunk_columns={1: "id", 2: "name", 3: "type", 4: "status", 5: "host", 6: "username"},
+    attack_table=f"{LEGACY_ENTERPRISE}.6.1.1",
+    attack_columns={1: "id", 2: "ipAddress", 3: "protocol", 4: "at"},
+)
+
+MIB_PROFILES = (MODERN_PROFILE, LEGACY_PROFILE)
+_PROFILE_CACHE: dict[tuple[str, int], UcmMibProfile] = {}
 
 
 def connection_record(record: dict[str, object]) -> dict[str, object]:
@@ -144,16 +207,23 @@ class UcmSnmpClient:
             retries=number(self.config, "retries", 1),
         )
         try:
-            values = await self._scalars(session, {**CALL_OIDS, **SYSTEM_OIDS, **NETWORK_OIDS})
+            profile = await self._profile(session)
+            values = await self._scalars(session, {**profile.calls, **profile.system, **profile.network})
             trunks = table_rows(
-                await session.walk(TRUNK_TABLE, number(self.config, "walkMaxRows", 5000) * 7),
-                TRUNK_TABLE,
-                {1: "id", 2: "name", 3: "type", 4: "port", 5: "status", 6: "host", 7: "username"},
+                await session.walk(
+                    profile.trunk_table,
+                    number(self.config, "walkMaxRows", 5000) * len(profile.trunk_columns),
+                ),
+                profile.trunk_table,
+                profile.trunk_columns,
             )
             attacks = table_rows(
-                await session.walk(ATTACK_TABLE, number(self.config, "walkMaxRows", 5000) * 5),
-                ATTACK_TABLE,
-                {1: "id", 2: "at", 3: "port", 4: "ipAddress", 5: "protocol"},
+                await session.walk(
+                    profile.attack_table,
+                    number(self.config, "walkMaxRows", 5000) * len(profile.attack_columns),
+                ),
+                profile.attack_table,
+                profile.attack_columns,
             )
             return {
                 "hostName": text(values.get("hostName")),
@@ -169,7 +239,7 @@ class UcmSnmpClient:
                 "cpuTopProcesses": text(values.get("cpuTopProcesses")),
                 "memoryTopProcesses": text(values.get("memoryTopProcesses")),
                 "calls": {
-                    **{key: integer(values.get(key)) for key in CALL_OIDS},
+                    **{key: integer(values.get(key)) for key in profile.calls},
                     "concurrent": integer(values.get("concurrent")),
                 },
                 "lan": self._network(values, "lan"),
@@ -209,10 +279,14 @@ class UcmSnmpClient:
             retries=number(self.config, "retries", 1),
         )
         try:
+            profile = await self._profile(session)
             rows = table_rows(
-                await session.walk(EXTENSION_TABLE, number(self.config, "walkMaxRows", 5000) * 6),
-                EXTENSION_TABLE,
-                {1: "id", 2: "port", 3: "extension", 4: "status", 5: "voicemail", 6: "type"},
+                await session.walk(
+                    profile.extension_table,
+                    number(self.config, "walkMaxRows", 5000) * len(profile.extension_columns),
+                ),
+                profile.extension_table,
+                profile.extension_columns,
             )
             output = []
             for item in rows:
@@ -233,6 +307,24 @@ class UcmSnmpClient:
             return output
         finally:
             session.close()
+
+    async def _profile(self, session: SnmpSession) -> UcmMibProfile:
+        cache_key = (str(self.record["host"]), int(self.record.get("port") or 161))
+        cached = _PROFILE_CACHE.get(cache_key)
+        if cached:
+            return cached
+
+        model_oids = [profile.system["model"] for profile in MIB_PROFILES]
+        varbinds = await session.get(model_oids)
+        missing = {"NoSuchInstance", "NoSuchObject", "EndOfMibView"}
+        for profile, varbind in zip(MIB_PROFILES, varbinds):
+            if varbind[1].__class__.__name__ not in missing and text(rendered_value(varbind[1])):
+                _PROFILE_CACHE[cache_key] = profile
+                return profile
+        raise RuntimeError(
+            "SNMP responds, but no supported Grandstream UCM MIB tree is exposed "
+            "(checked enterprises 12581 and 22736)"
+        )
 
     async def _scalars(self, session: SnmpSession, definitions: dict[str, str]) -> dict[str, object]:
         pairs = list(definitions.items())

@@ -4,8 +4,10 @@ from unittest.mock import AsyncMock, patch
 from services.scripts.ucm_snmp import (
     ATTACK_TABLE,
     EXTENSION_TABLE,
+    LEGACY_ENTERPRISE,
     TRUNK_TABLE,
     UcmSnmpClient,
+    _PROFILE_CACHE,
     connection_record,
     extension_state,
 )
@@ -33,6 +35,10 @@ class Integer:
 
     def __int__(self) -> int:
         return self.value
+
+
+class NoSuchObject:
+    pass
 
 
 def varbind(oid: str, value: str | int):
@@ -91,6 +97,7 @@ class FakeSession:
 
 class UcmSnmpClientTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
+        _PROFILE_CACHE.clear()
         self.record = {
             "id": "ucm-a",
             "host": "10.9.8.10",
@@ -134,6 +141,78 @@ class UcmSnmpClientTest(unittest.IsolatedAsyncioTestCase):
                 "addresses": [],
             }],
         )
+        self.assertTrue(session.closed)
+
+    async def test_legacy_mib_profile_maps_the_ucm63xx_download_layout(self) -> None:
+        class LegacySession(FakeSession):
+            async def get(self, oids: list[str]):
+                if (
+                    len(oids) == 2
+                    and oids[0].startswith("1.3.6.1.4.1.22736.2")
+                    and oids[1].startswith(LEGACY_ENTERPRISE)
+                ):
+                    return [
+                        (ObjectIdentifier(oids[0]), NoSuchObject()),
+                        varbind(oids[1], "UCM6302A"),
+                    ]
+                values = {
+                    ".1.1.0": 120,
+                    ".2.1.0": "UCM6302A",
+                    ".2.3.0": "1.0.33.30",
+                    ".2.8.0": "4%",
+                    ".2.9.0": "2",
+                    ".2.10.0": "cairo-ucm",
+                    ".3.3.0": "10.9.8.10",
+                }
+                return [
+                    varbind(oid, next((value for suffix, value in values.items() if oid.endswith(suffix)), ""))
+                    for oid in oids
+                ]
+
+            async def walk(self, oid: str, _max_rows: int):
+                if oid == f"{LEGACY_ENTERPRISE}.4.1.1":
+                    return [
+                        varbind(f"{oid}.1.1", 1),
+                        varbind(f"{oid}.2.1", "6000"),
+                        varbind(f"{oid}.3.1", "In Use"),
+                        varbind(f"{oid}.4.1", "0/1/4"),
+                        varbind(f"{oid}.5.1", "SIP"),
+                    ]
+                if oid == f"{LEGACY_ENTERPRISE}.5.1.1":
+                    return [
+                        varbind(f"{oid}.1.4", 4),
+                        varbind(f"{oid}.2.4", "JED"),
+                        varbind(f"{oid}.4.4", "Available"),
+                    ]
+                return []
+
+        session = LegacySession()
+        with patch("services.scripts.ucm_snmp.SnmpSession.open", AsyncMock(return_value=session)):
+            result = await UcmSnmpClient(self.record, self.config, 5).system()
+
+        self.assertEqual(result["model"], "UCM6302A")
+        self.assertEqual(result["firmwareVersion"], "1.0.33.30")
+        self.assertEqual(result["averageCpuLoad"], "4%")
+        self.assertEqual(result["calls"]["concurrent"], 2)
+        self.assertEqual(result["lan"]["ipAddress"], "10.9.8.10")
+        self.assertEqual(result["trunks"][0]["status"], "Available")
+
+        extension_session = LegacySession()
+        with patch("services.scripts.ucm_snmp.SnmpSession.open", AsyncMock(return_value=extension_session)):
+            extensions = await UcmSnmpClient(self.record, self.config, 5).extensions()
+        self.assertEqual(extensions[0]["extension"], "6000")
+        self.assertEqual(extensions[0]["state"], "in-use")
+        self.assertIsNone(extensions[0]["port"])
+
+    async def test_missing_supported_ucm_mib_is_not_reported_as_success(self) -> None:
+        class StandardMibOnlySession(FakeSession):
+            async def get(self, oids: list[str]):
+                return [(ObjectIdentifier(oid), NoSuchObject()) for oid in oids]
+
+        session = StandardMibOnlySession()
+        with patch("services.scripts.ucm_snmp.SnmpSession.open", AsyncMock(return_value=session)):
+            with self.assertRaisesRegex(RuntimeError, "no supported Grandstream UCM MIB tree"):
+                await UcmSnmpClient(self.record, self.config, 5).system()
         self.assertTrue(session.closed)
 
     def test_legacy_api_record_only_contributes_its_host(self) -> None:
