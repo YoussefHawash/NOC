@@ -9,7 +9,7 @@ Python runner handles discovery, scheduling, heartbeats, timeouts, run history,
 errors, and immediate-run commands. It launches a one-shot Python collector
 in a separate process; that module contacts monitored systems, writes snapshots
 to the shared store, and returns a JSON-safe summary. Express never performs the
-SNMP, ICMP/TCP, or UCM requests.
+SNMP or ICMP/TCP requests.
 
 ## Run locally
 
@@ -54,10 +54,15 @@ between **Scheduled** and **On demand** from the dashboard. On-demand scripts ru
 only after `POST /api/services/:id/run`; the runner heartbeat does not execute
 their collection function.
 
-UCM collection is intentionally split in two. `ucm` collects the slower PBX
-identity, reachability, firmware, and trunk snapshot. `ucm-extensions` collects
-the live extension register independently and defaults to a one-second cycle,
-so changing live-call cadence does not multiply the heavier system requests.
+UCM collection is intentionally split in two, with both collectors using the
+read-only Grandstream SNMP MIB. `ucm` collects the slower PBX identity, calls,
+resources, network state, trunks, and security events. `ucm-extensions` walks
+the live extension table independently and defaults to a one-second cycle, so
+changing live-call cadence does not multiply the larger system walk.
+
+Grandstream HTTPS control is deliberately outside these collectors. Add future
+setting mutations as a separate control module and credential namespace so
+monitoring remains available when control is unconfigured or unavailable.
 
 ## Keep it running
 

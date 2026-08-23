@@ -90,15 +90,22 @@ export class UcmService {
 
   async create(input: UcmApplianceInput, actor: string): Promise<UcmAppliance> {
     const now = new Date().toISOString();
+    const version = input.version ?? '2c';
     const record: UcmApplianceRecord = {
       id: randomUUID(),
       name: input.name,
-      endpoint: input.endpoint,
-      apiUsername: input.apiUsername,
-      password: input.password ? encryptSecret(input.password, this.encryptionKey) : null,
+      host: input.host,
+      port: input.port ?? 161,
+      version,
+      community: input.community ? encryptSecret(input.community, this.encryptionKey) : null,
+      securityName: input.securityName ?? null,
+      securityLevel: input.securityLevel ?? (version === '3' ? 'authPriv' : null),
+      authProtocol: input.authProtocol ?? (version === '3' ? 'sha' : null),
+      authKey: input.authKey ? encryptSecret(input.authKey, this.encryptionKey) : null,
+      privProtocol: input.privProtocol ?? (version === '3' ? 'aes' : null),
+      privKey: input.privKey ? encryptSecret(input.privKey, this.encryptionKey) : null,
       branchId: input.branchId ?? null,
       enabled: input.enabled ?? true,
-      verifyTls: input.verifyTls ?? true,
       createdAt: now,
       updatedAt: now,
     };
@@ -114,15 +121,22 @@ export class UcmService {
 
   async update(id: string, input: UcmApplianceInput, actor: string): Promise<UcmAppliance> {
     const current = await this.requireRecord(id);
+    const version = input.version ?? current.version;
     const record: UcmApplianceRecord = {
       ...current,
       name: input.name,
-      endpoint: input.endpoint,
-      apiUsername: input.apiUsername,
-      password: input.password ? encryptSecret(input.password, this.encryptionKey) : current.password,
+      host: input.host,
+      port: input.port ?? current.port,
+      version,
+      community: input.community ? encryptSecret(input.community, this.encryptionKey) : current.community,
+      securityName: input.securityName ?? current.securityName,
+      securityLevel: input.securityLevel ?? current.securityLevel ?? (version === '3' ? 'authPriv' : null),
+      authProtocol: input.authProtocol ?? current.authProtocol ?? (version === '3' ? 'sha' : null),
+      authKey: input.authKey ? encryptSecret(input.authKey, this.encryptionKey) : current.authKey,
+      privProtocol: input.privProtocol ?? current.privProtocol ?? (version === '3' ? 'aes' : null),
+      privKey: input.privKey ? encryptSecret(input.privKey, this.encryptionKey) : current.privKey,
       branchId: input.branchId === undefined ? current.branchId : input.branchId,
       enabled: input.enabled ?? current.enabled,
-      verifyTls: input.verifyTls ?? current.verifyTls,
       updatedAt: new Date().toISOString(),
     };
     await this.repo.put(record);
@@ -197,9 +211,10 @@ export class UcmService {
       target: appliance.id,
       detail: {
         name: appliance.name,
-        endpoint: appliance.endpoint,
+        host: appliance.host,
+        port: appliance.port,
+        version: appliance.version,
         branchId: appliance.branchId,
-        verifyTls: appliance.verifyTls,
       },
     });
   }
@@ -210,9 +225,38 @@ function finiteNumber(value: unknown, fallback: number): number {
 }
 
 function toWire(record: UcmApplianceRecord): UcmAppliance {
-  const { password, ...appliance } = record;
-  return { ...appliance, hasPassword: Boolean(password) };
+  const { community, authKey, privKey, ...appliance } = record;
+  return {
+    ...appliance,
+    hasCommunity: Boolean(community),
+    hasAuthKey: Boolean(authKey),
+    hasPrivKey: Boolean(privKey),
+  };
 }
+
+const EMPTY_NETWORK = {
+  status: null,
+  name: null,
+  mac: null,
+  ipAddress: null,
+  subnetMask: null,
+  gateway: null,
+  connectionType: null,
+  primaryDns: null,
+  secondaryDns: null,
+};
+
+const EMPTY_CALLS = {
+  total: null,
+  internal: null,
+  outbound: null,
+  inbound: null,
+  answered: null,
+  failed: null,
+  busy: null,
+  unanswered: null,
+  concurrent: null,
+};
 
 function unknownStatus(ucmId: string): UcmApplianceStatus {
   return {
@@ -221,11 +265,22 @@ function unknownStatus(ucmId: string): UcmApplianceStatus {
     lastCheckedAt: null,
     lastOnlineAt: null,
     latencyMs: null,
+    hostName: null,
     model: null,
+    hardwareVersion: null,
     firmwareVersion: null,
     serialNumber: null,
     uptime: null,
-    systemTime: null,
+    diskUsage: null,
+    memoryUsage: null,
+    averageCpuLoad: null,
+    asteriskStatus: null,
+    cpuTopProcesses: null,
+    memoryTopProcesses: null,
+    calls: EMPTY_CALLS,
+    lan: EMPTY_NETWORK,
+    wan: EMPTY_NETWORK,
+    attacks: [],
     error: null,
     trunks: [],
   };
@@ -257,7 +312,10 @@ function summarizeExtensions(snapshot: UcmExtensionsSnapshot): UcmExtensionSumma
     state: snapshot.state,
     lastCheckedAt: snapshot.lastCheckedAt,
     total: snapshot.extensions.length,
-    registered: snapshot.extensions.filter((extension) => extension.addresses.length > 0).length,
+    registered: snapshot.extensions.filter(
+      (extension) => extension.registered === true
+        || (extension.registered == null && extension.addresses.length > 0),
+    ).length,
     idle: count('idle'),
     inUse: count('in-use') + count('busy'),
     ringing: count('ringing'),

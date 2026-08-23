@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import time
 
-from services.data_plane import DataPlane, decrypt_secret, iso_now
+from services.data_plane import DataPlane, iso_now
 from services.models import ServiceSpec
 from services.scripts.runtime import main
-from services.scripts.ucm_client import UcmClient, map_concurrently
+from services.scripts.snmp_client import map_concurrently
+from services.scripts.ucm_snmp import UcmSnmpClient
 
 
 async def collect(context):
@@ -15,7 +16,7 @@ async def collect(context):
 SERVICE = ServiceSpec(
     id="ucm-extensions",
     name="UCM Extension Status",
-    description="Collects extension registration and live idle, ringing, busy, and in-call state.",
+    description="Collects the live UCM extension table over SNMP.",
     script="services/scripts/ucm_extensions.py",
     interval_seconds=1,
     timeout_seconds=300,
@@ -27,6 +28,7 @@ async def collect_extensions(data: DataPlane) -> dict[str, object]:
     if not data.feature_enabled("ucm") or not data.feature_enabled("ucm-extensions"):
         return {"skipped": "feature disabled", "appliances": 0}
     config = data.config("ucm-extensions")
+    ucm_config = data.config("ucm")
     records = [record for record in data.records("ucm") if record.get("enabled")]
     previous = data.snapshots("ucm-extensions")
     started = time.monotonic()
@@ -40,11 +42,11 @@ async def collect_extensions(data: DataPlane) -> dict[str, object]:
         prior = previous.get(ucm_id, {}).get("snapshot", {})
         request_started = time.monotonic()
         try:
-            password = decrypt_secret(record.get("password"))
-            if not password:
-                raise RuntimeError("No API password is stored for this UCM")
-            client = UcmClient(record, password, float(config.get("timeoutSeconds") or 5))
-            await client.login()
+            client = UcmSnmpClient(
+                record,
+                ucm_config,
+                int(config.get("timeoutSeconds") or 5),
+            )
             extensions = await client.extensions()
             status = {
                 "ucmId": ucm_id,
@@ -69,7 +71,9 @@ async def collect_extensions(data: DataPlane) -> dict[str, object]:
         counts = {state: 0 for state in ("idle", "in-use", "busy", "ringing", "unavailable")}
         registered = 0
         for extension in extensions:
-            if extension.get("addresses"):
+            if extension.get("registered") is True or (
+                extension.get("registered") is None and extension.get("addresses")
+            ):
                 registered += 1
             state = extension.get("state")
             if state in counts:

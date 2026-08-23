@@ -72,9 +72,11 @@ export interface TunnelWatchdogRepository {
   ): Promise<void>;
 }
 
-/** Stored UCM record. `password` is AES-GCM ciphertext, never a wire value. */
-export interface UcmApplianceRecord extends Omit<UcmAppliance, 'hasPassword'> {
-  password: string | null;
+/** Stored UCM record. SNMP credentials are AES-GCM ciphertext, never wire values. */
+export interface UcmApplianceRecord extends Omit<UcmAppliance, 'hasCommunity' | 'hasAuthKey' | 'hasPrivKey'> {
+  community: string | null;
+  authKey: string | null;
+  privKey: string | null;
 }
 
 export interface UcmRepository {

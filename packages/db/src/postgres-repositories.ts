@@ -34,6 +34,7 @@ import type {
   UcmRepository,
   VoiceQualityRepository,
 } from './types.js';
+import { normalizeUcmRecord } from './ucm-record.js';
 
 const SERVICE_STATUSES = new Set<ManagedServiceStatus>([
   'idle',
@@ -291,12 +292,12 @@ class PostgresUcmRepository implements UcmRepository {
 
   async list(): Promise<UcmApplianceRecord[]> {
     const rows = await this.prisma.ucmApplianceRecord.findMany({ orderBy: { name: 'asc' } });
-    return rows.map((row) => fromJson<UcmApplianceRecord>(row.data));
+    return rows.map((row) => normalizeUcmRecord(row.data));
   }
 
   async get(id: string): Promise<UcmApplianceRecord | null> {
     const row = await this.prisma.ucmApplianceRecord.findUnique({ where: { id } });
-    return row ? fromJson<UcmApplianceRecord>(row.data) : null;
+    return row ? normalizeUcmRecord(row.data) : null;
   }
 
   async put(appliance: UcmApplianceRecord): Promise<UcmApplianceRecord> {

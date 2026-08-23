@@ -1,7 +1,7 @@
 /**
  * THESIS: Extensions are a searchable cross-branch register, not a detail hidden inside a PBX card.
  * OWN-WORLD: The portal's quiet table surfaces, semantic status pips, explicit labels, and compact controls.
- * STORY: Pick a branch, find a person or number, then verify its endpoint, IP, and current UCM state.
+ * STORY: Pick a branch, find a number, then verify its SNMP-reported type, port, voicemail, and state.
  * FIRST VIEWPORT: Header and refresh lead directly into branch and search controls above the register.
  * FORM: Filtered operations register, separated from the UCM fleet at the user's direction.
  */
@@ -58,9 +58,9 @@ export function ExtensionsPage() {
       return status.extensions
         .filter((extension) => !query || [
           extension.extension,
-          extension.name ?? '',
           extension.accountType,
-          ...extension.addresses,
+          extension.port ?? '',
+          extension.voicemail ?? '',
           appliance.name,
           appliance.branchId ? (branchNames[appliance.branchId] ?? '') : '',
         ].some((value) => value.toLowerCase().includes(query)))
@@ -72,7 +72,7 @@ export function ExtensionsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Extensions"
-        description="Names, registered IP addresses, endpoint types, and current call state across every UCM."
+        description="Extension numbers, ports, endpoint types, voicemail counts, and current state reported over SNMP."
         actions={
           <Button variant="outline" size="icon" aria-label="Refresh extensions" disabled={fleet.isFetching} onClick={() => void fleet.refetch()}>
             <RefreshCw className={fleet.isFetching ? 'animate-spin' : ''} />
@@ -100,7 +100,7 @@ export function ExtensionsPage() {
           <Label htmlFor="extension-search">Search extensions</Label>
           <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input id="extension-search" className="pl-9" value={search} placeholder="Number, name, IP, or UCM" onChange={(event) => setSearch(event.target.value)} />
+            <Input id="extension-search" className="pl-9" value={search} placeholder="Number, type, port, or UCM" onChange={(event) => setSearch(event.target.value)} />
           </div>
         </div>
       </div>
@@ -122,10 +122,10 @@ export function ExtensionsPage() {
             <TableHeader>
               <TableRow>
                 <TableHead className="pl-6">Extension</TableHead>
-                <TableHead>Name</TableHead>
                 <TableHead>Branch / UCM</TableHead>
                 <TableHead>Device</TableHead>
-                <TableHead>IP address</TableHead>
+                <TableHead>Port</TableHead>
+                <TableHead>Voicemail</TableHead>
                 <TableHead className="pr-6">Status</TableHead>
               </TableRow>
             </TableHeader>
@@ -133,18 +133,16 @@ export function ExtensionsPage() {
               {extensionRows.map((row) => (
                 <TableRow key={`${row.ucmId}-${row.extension}`}>
                   <TableCell className="pl-6 font-mono font-medium">{row.extension}</TableCell>
-                  <TableCell>{row.name ?? <span className="text-muted-foreground">No name</span>}</TableCell>
                   <TableCell>
                     <p className="text-sm">{row.appliance.branchId ? (branchNames[row.appliance.branchId] ?? 'Unknown branch') : 'Unassigned'}</p>
                     <p className="mt-0.5 text-xs text-muted-foreground">{row.appliance.name}</p>
                   </TableCell>
                   <TableCell>
                     <p className="text-sm">{row.accountType}</p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">{row.addresses.length ? `${row.addresses.length} registered endpoint${row.addresses.length === 1 ? '' : 's'}` : 'Not registered'}</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">{row.registered === true ? 'Registered' : row.registered === false ? 'Not registered' : 'Registration unknown'}</p>
                   </TableCell>
-                  <TableCell className="font-mono text-xs text-muted-foreground">
-                    {row.addresses.length ? row.addresses.map((address) => <div key={address}>{address}</div>) : '—'}
-                  </TableCell>
+                  <TableCell className="font-mono text-xs text-muted-foreground">{row.port ?? '—'}</TableCell>
+                  <TableCell className="font-mono text-xs text-muted-foreground">{row.voicemail ?? '—'}</TableCell>
                   <TableCell className="pr-6">
                     <ExtensionStatus state={row.state} />
                     {row.ucmStatus.state !== 'online' ? <p className="mt-1 text-xs text-muted-foreground">Last successful snapshot; UCM {row.ucmStatus.state}</p> : null}
@@ -158,14 +156,14 @@ export function ExtensionsPage() {
         <EmptyState
           icon="Users"
           title={search ? 'No matching extensions' : 'No extension data yet'}
-          description={search ? 'Try a different number, name, IP address, or branch.' : 'Extension data appears after the UCM Extension Status service completes its first successful poll.'}
+          description={search ? 'Try a different number, type, port, or branch.' : 'Extension data appears after the UCM Extension Status service completes its first successful SNMP poll.'}
         />
       )}
 
       <Alert>
         <Server className="size-4" />
-        <AlertTitle>Device detail reflects the UCM HTTPS API</AlertTitle>
-        <AlertDescription>The UCM reports endpoint type and registered IP addresses. Exact handset models require a separate provisioning or device-management integration.</AlertDescription>
+        <AlertTitle>SNMP is read-only and intentionally limited</AlertTitle>
+        <AlertDescription>Grandstream's MIB does not expose extension full names or registered IP/model details. Those can be added later through a separate HTTPS control integration without changing monitoring.</AlertDescription>
       </Alert>
     </div>
   );

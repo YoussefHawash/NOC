@@ -9,7 +9,7 @@ import time
 from services.data_plane import DataPlane, iso_now
 from services.models import ServiceSpec
 from services.scripts.runtime import main
-from services.scripts.ucm_client import map_concurrently
+from services.scripts.snmp_client import map_concurrently
 
 
 async def collect(context):

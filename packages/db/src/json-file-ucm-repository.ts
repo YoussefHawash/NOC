@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { UcmApplianceRecord, UcmRepository } from './types.js';
+import { normalizeUcmRecord } from './ucm-record.js';
 
 interface UcmFile {
   version: 1;
@@ -66,7 +67,7 @@ export class JsonFileUcmRepository implements UcmRepository {
       const parsed = JSON.parse(raw) as Partial<UcmFile>;
       this.cache = {
         version: 1,
-        appliances: Array.isArray(parsed.appliances) ? parsed.appliances : [],
+        appliances: Array.isArray(parsed.appliances) ? parsed.appliances.map(normalizeUcmRecord) : [],
       };
     } catch {
       this.cache = structuredClone(EMPTY);

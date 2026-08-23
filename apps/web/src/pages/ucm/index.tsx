@@ -19,6 +19,10 @@ import {
 import { toast } from 'sonner';
 import { Link } from 'react-router-dom';
 import type {
+  SnmpAuthProtocol,
+  SnmpPrivProtocol,
+  SnmpSecurityLevel,
+  SnmpVersion,
   TunnelWatchdogState,
   UcmAppliance,
   UcmApplianceInput,
@@ -26,6 +30,7 @@ import type {
   UcmFleetResponse,
   UcmReachability,
 } from '@noc/shared';
+import { SNMP_AUTH_PROTOCOLS, SNMP_PRIV_PROTOCOLS } from '@noc/shared';
 import { EmptyState } from '@/components/empty-state';
 import { PageHeader } from '@/components/layout/page-header';
 import { StatusDot, type StatusLevel } from '@/components/status';
@@ -42,12 +47,18 @@ import { useAuth } from '@/lib/auth';
 
 const EMPTY_DRAFT: UcmApplianceInput = {
   name: '',
-  endpoint: '',
-  apiUsername: '',
-  password: '',
+  host: '',
+  port: 161,
+  version: '2c',
+  community: '',
+  securityName: '',
+  securityLevel: 'authPriv',
+  authProtocol: 'sha',
+  authKey: '',
+  privProtocol: 'aes',
+  privKey: '',
   branchId: null,
   enabled: true,
-  verifyTls: true,
 };
 
 export function UcmPage() {
@@ -67,6 +78,7 @@ export function UcmPage() {
   const [removingId, setRemovingId] = useState<string | null>(null);
   const canEdit = can('admin');
   const canPoll = can('operator');
+  const editingAppliance = fleet.data?.appliances.find((appliance) => appliance.id === editingId);
 
   const branchNames = useMemo(
     () => Object.fromEntries((branches.data?.branches ?? []).map((branch) => [branch.id, branch.name])),
@@ -82,12 +94,18 @@ export function UcmPage() {
     setEditingId(appliance.id);
     setDraft({
       name: appliance.name,
-      endpoint: appliance.endpoint,
-      apiUsername: appliance.apiUsername,
-      password: '',
+      host: appliance.host,
+      port: appliance.port,
+      version: appliance.version,
+      community: '',
+      securityName: appliance.securityName ?? '',
+      securityLevel: appliance.securityLevel ?? 'authPriv',
+      authProtocol: appliance.authProtocol ?? 'sha',
+      authKey: '',
+      privProtocol: appliance.privProtocol ?? 'aes',
+      privKey: '',
       branchId: appliance.branchId,
       enabled: appliance.enabled,
-      verifyTls: appliance.verifyTls,
     });
     setShowForm(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -101,7 +119,7 @@ export function UcmPage() {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!draft.name.trim() || !draft.endpoint.trim() || !draft.apiUsername.trim()) return;
+    if (!draft.name.trim() || !draft.host.trim()) return;
     setSaving(true);
     try {
       if (editingId) {
@@ -148,7 +166,7 @@ export function UcmPage() {
     <div className="space-y-8">
       <PageHeader
         title="UCM Fleet"
-        description="Grandstream PBX availability, system identity, SIP trunks, and branch tunnels in one operational view."
+        description="Read-only Grandstream PBX health, calls, extensions, trunks, and network state collected over SNMP."
         actions={
           <>
             <Button
@@ -183,14 +201,13 @@ export function UcmPage() {
                   onChange={(event) => setDraft({ ...draft, name: event.target.value })}
                 />
               </Field>
-              <Field label="Grandstream API URL" htmlFor="ucm-endpoint" help="Usually https://host:8089/api">
+              <Field label="SNMP host" htmlFor="ucm-host" help="Hostname or IP address of the UCM SNMP agent.">
                 <Input
-                  id="ucm-endpoint"
-                  type="url"
-                  value={draft.endpoint}
+                  id="ucm-host"
+                  value={draft.host}
                   required
-                  placeholder="https://10.20.0.5:8089/api"
-                  onChange={(event) => setDraft({ ...draft, endpoint: event.target.value })}
+                  placeholder="10.20.0.5"
+                  onChange={(event) => setDraft({ ...draft, host: event.target.value })}
                 />
               </Field>
               <Field label="Branch" htmlFor="ucm-branch">
@@ -202,31 +219,78 @@ export function UcmPage() {
                   </SelectContent>
                 </Select>
               </Field>
-              <Field label="API username" htmlFor="ucm-username">
+              <Field label="SNMP version" htmlFor="ucm-version">
+                <Select value={draft.version ?? '2c'} onValueChange={(version) => setDraft({ ...draft, version: version as SnmpVersion })}>
+                  <SelectTrigger id="ucm-version" className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="1">v1</SelectItem>
+                    <SelectItem value="2c">v2c</SelectItem>
+                    <SelectItem value="3">v3 (authenticated)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field label="SNMP port" htmlFor="ucm-port">
                 <Input
-                  id="ucm-username"
-                  value={draft.apiUsername}
+                  id="ucm-port"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={draft.port ?? 161}
                   required
-                  autoComplete="username"
-                  placeholder="nocapi"
-                  onChange={(event) => setDraft({ ...draft, apiUsername: event.target.value })}
+                  onChange={(event) => setDraft({ ...draft, port: Number(event.target.value) || 161 })}
                 />
               </Field>
-              <Field
-                label={editingId ? 'API password (leave blank to keep)' : 'API password'}
-                htmlFor="ucm-password"
-                help="Encrypted before it is written to disk."
+              {(draft.version ?? '2c') !== '3' ? <Field
+                label={editingId ? 'Community string (blank keeps stored)' : 'Community string'}
+                htmlFor="ucm-community"
+                help="Stored encrypted and never returned to the browser."
               >
                 <Input
-                  id="ucm-password"
+                  id="ucm-community"
                   type="password"
-                  value={draft.password ?? ''}
-                  required={!editingId}
+                  value={draft.community ?? ''}
+                  required={!editingAppliance?.hasCommunity}
                   autoComplete="new-password"
-                  placeholder={editingId ? 'Stored password unchanged' : 'Enter API password'}
-                  onChange={(event) => setDraft({ ...draft, password: event.target.value })}
+                  placeholder={editingId ? 'Stored community unchanged' : 'Enter community string'}
+                  onChange={(event) => setDraft({ ...draft, community: event.target.value })}
                 />
-              </Field>
+              </Field> : <>
+                <Field label="Security name" htmlFor="ucm-security-name">
+                  <Input id="ucm-security-name" value={draft.securityName ?? ''} required placeholder="noc-monitor" onChange={(event) => setDraft({ ...draft, securityName: event.target.value })} />
+                </Field>
+                <Field label="Security level" htmlFor="ucm-security-level">
+                  <Select value={draft.securityLevel ?? 'authPriv'} onValueChange={(securityLevel) => setDraft({ ...draft, securityLevel: securityLevel as SnmpSecurityLevel })}>
+                    <SelectTrigger id="ucm-security-level" className="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="noAuthNoPriv">No authentication or privacy</SelectItem>
+                      <SelectItem value="authNoPriv">Authentication only</SelectItem>
+                      <SelectItem value="authPriv">Authentication and privacy</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                {(draft.securityLevel ?? 'authPriv') !== 'noAuthNoPriv' ? <>
+                  <Field label="Authentication protocol" htmlFor="ucm-auth-protocol">
+                    <Select value={draft.authProtocol ?? 'sha'} onValueChange={(authProtocol) => setDraft({ ...draft, authProtocol: authProtocol as SnmpAuthProtocol })}>
+                      <SelectTrigger id="ucm-auth-protocol" className="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>{SNMP_AUTH_PROTOCOLS.map((protocol) => <SelectItem key={protocol} value={protocol}>{protocol.toUpperCase()}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </Field>
+                  <Field label={editingId ? 'Authentication key (blank keeps stored)' : 'Authentication key'} htmlFor="ucm-auth-key">
+                    <Input id="ucm-auth-key" type="password" value={draft.authKey ?? ''} required={!editingAppliance?.hasAuthKey} autoComplete="new-password" onChange={(event) => setDraft({ ...draft, authKey: event.target.value })} />
+                  </Field>
+                </> : null}
+                {(draft.securityLevel ?? 'authPriv') === 'authPriv' ? <>
+                  <Field label="Privacy protocol" htmlFor="ucm-priv-protocol">
+                    <Select value={draft.privProtocol ?? 'aes'} onValueChange={(privProtocol) => setDraft({ ...draft, privProtocol: privProtocol as SnmpPrivProtocol })}>
+                      <SelectTrigger id="ucm-priv-protocol" className="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>{SNMP_PRIV_PROTOCOLS.map((protocol) => <SelectItem key={protocol} value={protocol}>{protocol.toUpperCase()}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </Field>
+                  <Field label={editingId ? 'Privacy key (blank keeps stored)' : 'Privacy key'} htmlFor="ucm-priv-key">
+                    <Input id="ucm-priv-key" type="password" value={draft.privKey ?? ''} required={!editingAppliance?.hasPrivKey} autoComplete="new-password" onChange={(event) => setDraft({ ...draft, privKey: event.target.value })} />
+                  </Field>
+                </> : null}
+              </>}
               <div className="flex flex-wrap items-center gap-x-6 gap-y-3 pt-1 md:pt-7">
                 <ToggleField
                   id="ucm-enabled"
@@ -234,19 +298,13 @@ export function UcmPage() {
                   checked={draft.enabled ?? true}
                   onCheckedChange={(enabled) => setDraft({ ...draft, enabled })}
                 />
-                <ToggleField
-                  id="ucm-tls"
-                  label="Verify TLS"
-                  checked={draft.verifyTls ?? true}
-                  onCheckedChange={(verifyTls) => setDraft({ ...draft, verifyTls })}
-                />
               </div>
             </CardContent>
             <CardFooter className="justify-between gap-3 border-t">
-              <p className="text-xs text-muted-foreground">Disable TLS verification only for a trusted UCM with a self-signed certificate.</p>
+              <p className="text-xs text-muted-foreground">Monitoring is read-only. A future UCM control module can add HTTPS credentials without changing this SNMP connection.</p>
               <div className="flex shrink-0 gap-2">
                 <Button type="button" variant="ghost" disabled={saving} onClick={closeForm}>Cancel</Button>
-                <Button type="submit" disabled={saving || !draft.name.trim() || !draft.endpoint.trim() || !draft.apiUsername.trim() || (!editingId && !draft.password)}>
+                <Button type="submit" disabled={saving || !draft.name.trim() || !draft.host.trim()}>
                   {saving ? <Loader2 className="animate-spin" /> : null}
                   {editingId ? 'Save changes' : 'Add UCM'}
                 </Button>
@@ -272,7 +330,7 @@ export function UcmPage() {
         <EmptyState
           icon="PhoneCall"
           title="No UCMs are configured"
-          description="Add the first Grandstream UCM API connection. Status and extension data will appear after the first successful poll."
+          description="Add the first Grandstream UCM SNMP connection. Status and extension data will appear after the first successful poll."
           action={canEdit ? <Button size="sm" onClick={openCreate}><Plus /> Add first UCM</Button> : undefined}
         />
       ) : (
@@ -296,7 +354,7 @@ export function UcmPage() {
                       <div className="flex min-w-0 flex-wrap items-center gap-3">
                         <UcmStatusPill state={status.state} />
                         <CardTitle className="text-base">{appliance.name}</CardTitle>
-                        <span className="truncate font-mono text-xs text-muted-foreground">{appliance.endpoint}</span>
+                        <span className="truncate font-mono text-xs text-muted-foreground">{appliance.host}:{appliance.port} · SNMPv{appliance.version}</span>
                       </div>
                       <div className="flex shrink-0 items-center gap-2">
                         {status.model ? <span className="rounded-md bg-primary px-2.5 py-1 text-xs font-semibold text-primary-foreground">{status.model}</span> : null}
@@ -304,13 +362,23 @@ export function UcmPage() {
                         {canEdit ? <Button size="icon-sm" variant="ghost" aria-label={`Edit ${appliance.name}`} onClick={() => openEdit(appliance)}><Pencil /></Button> : null}
                       </div>
                     </CardHeader>
-                    <CardContent className="grid gap-6 px-5 py-5 md:grid-cols-2 xl:grid-cols-[1.1fr_0.8fr_0.8fr_1.2fr]">
+                    <CardContent className="grid gap-6 px-5 py-5 md:grid-cols-2 xl:grid-cols-3">
                       <CardSection title="System info">
+                        <InfoRow label="Hostname" value={status.hostName ?? '—'} mono />
                         <InfoRow label="Model" value={status.model ?? 'Not reported'} />
+                        <InfoRow label="Hardware" value={status.hardwareVersion ?? '—'} mono />
                         <InfoRow label="Firmware" value={status.firmwareVersion ?? '—'} mono />
                         <InfoRow label="Uptime" value={status.uptime ?? '—'} mono />
-                        <InfoRow label="Time" value={status.systemTime ?? '—'} />
                         <InfoRow label="Serial" value={status.serialNumber ?? '—'} mono />
+                        <InfoRow label="Asterisk" value={status.asteriskStatus ?? '—'} />
+                      </CardSection>
+                      <CardSection title="Resources & calls">
+                        <InfoRow label="CPU" value={status.averageCpuLoad ?? '—'} />
+                        <InfoRow label="Memory" value={status.memoryUsage ?? '—'} />
+                        <InfoRow label="Disk" value={status.diskUsage ?? '—'} />
+                        <CountRow value={status.calls?.concurrent ?? null} label="Concurrent calls" level={status.calls?.concurrent ? 'warn' : 'ok'} />
+                        <CountRow value={status.calls?.total ?? null} label="Total calls" />
+                        <CountRow value={status.calls?.failed ?? null} label="Failed calls" />
                       </CardSection>
                       <CardSection title="Extensions">
                         <CountRow value={extensions?.total ?? 0} label="Total" />
@@ -323,6 +391,13 @@ export function UcmPage() {
                       <CardSection title="PBX trunks">
                         <CountRow value={status.trunks.length} label="Configured" />
                         <div className="mt-3"><TrunkList status={status} /></div>
+                      </CardSection>
+                      <CardSection title="Network">
+                        <InfoRow label="LAN" value={status.lan?.ipAddress ?? '—'} mono />
+                        <InfoRow label="LAN state" value={status.lan?.status ?? '—'} />
+                        <InfoRow label="WAN" value={status.wan?.ipAddress ?? '—'} mono />
+                        <InfoRow label="WAN state" value={status.wan?.status ?? '—'} />
+                        <InfoRow label="Attacks" value={status.attacks ? String(status.attacks.length) : '—'} mono />
                       </CardSection>
                       <CardSection title="Branch tunnels">
                         <div className="mb-3 flex gap-4">
@@ -380,9 +455,9 @@ function InfoRow({ label, value, mono = false }: { label: string; value: string;
   return <div className="grid grid-cols-[5rem_1fr] gap-3 text-sm"><span className="text-muted-foreground">{label}</span><span className={mono ? 'font-mono text-xs' : ''}>{value}</span></div>;
 }
 
-function CountRow({ value, label, level }: { value: number; label: string; level?: StatusLevel }) {
+function CountRow({ value, label, level }: { value: number | null; label: string; level?: StatusLevel }) {
   const color = level === 'ok' ? 'bg-status-ok text-white' : level === 'critical' ? 'bg-status-critical text-white' : level === 'warn' ? 'bg-status-warn text-background' : 'bg-muted text-foreground';
-  return <div className="flex items-center gap-2 text-sm"><span className={`inline-flex min-w-11 justify-center rounded-md px-2 py-0.5 font-semibold tabular-nums ${color}`}>{value}</span><span>{label}</span></div>;
+  return <div className="flex items-center gap-2 text-sm"><span className={`inline-flex min-w-11 justify-center rounded-md px-2 py-0.5 font-semibold tabular-nums ${color}`}>{value ?? '—'}</span><span>{label}</span></div>;
 }
 
 function UcmStatusPill({ state }: { state: UcmReachability }) {
@@ -413,7 +488,7 @@ function TrunkList({ status }: { status: UcmApplianceStatus }) {
   if (!status.trunks.length) return <span className="text-xs text-muted-foreground">No SIP trunks</span>;
   return (
     <div className="space-y-1.5">
-      {status.trunks.slice(0, 3).map((trunk) => <div key={trunk.id} className="flex items-center gap-2 text-xs"><Cable className="size-3.5 text-muted-foreground" /><span>{trunk.name}</span></div>)}
+      {status.trunks.slice(0, 3).map((trunk) => <div key={trunk.id} className="flex items-center justify-between gap-2 text-xs"><span className="inline-flex items-center gap-2"><Cable className="size-3.5 text-muted-foreground" />{trunk.name}</span><span className="text-muted-foreground">{trunk.status ?? 'Unknown'}</span></div>)}
       {status.trunks.length > 3 ? <p className="text-xs text-muted-foreground">+{status.trunks.length - 3} more</p> : null}
     </div>
   );

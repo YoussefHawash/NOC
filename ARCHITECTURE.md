@@ -272,10 +272,17 @@ deduplicated while pending, claimed with row locking in PostgreSQL, and complete
 with its run. The API treats an old heartbeat as `stale`; it never infers that a
 process is healthy from a previously successful result.
 
-UCM uses two definitions and two collector namespaces: `ucm` for reachability,
-identity, firmware, and trunks, and `ucm-extensions` for the fast-changing live
-extension register. The latter supports a one-second cycle without forcing the
-heavier system-status requests onto the same cadence.
+UCM uses two SNMP-backed definitions and two collector namespaces: `ucm` for
+reachability, calls, resources, network state, identity, firmware, trunks and
+security events, and `ucm-extensions` for the fast-changing live extension
+table. The latter supports a one-second cycle without forcing the larger UCM
+MIB walk onto the same cadence.
+
+UCM monitoring and UCM control are separate seams. Monitoring is read-only SNMP
+and its inventory stores only SNMP connection details. A future `ucm-control`
+module may add Grandstream HTTPS credentials and setting mutations, but those
+credentials must not become a dependency of either collector. This keeps a
+control outage or permission change from making monitoring disappear.
 
 ---
 
@@ -346,7 +353,7 @@ Settings form renders inline against the offending input.
 
 ## 10. Deliberate non-goals (for now)
 
-- Protocol collection belongs in `services/scripts/`; API feature modules own
+- Protocol collection belongs in `services/scripts/`; portal API feature modules own
   inventory, configuration mutations, and stored-data reads only.
 - No multi-tenancy. One portal, one organization, many branches.
 - No long-term time-series storage. The collector window is deliberately short

@@ -494,39 +494,54 @@ export interface TunnelWatchdogResponse {
 export type UcmReachability = 'online' | 'offline' | 'unknown' | 'disabled';
 export type UcmExtensionState = 'idle' | 'in-use' | 'busy' | 'ringing' | 'unavailable' | 'unknown';
 
-/** A configured Grandstream UCM as the browser sees it. The API password never leaves the server. */
+/** A configured Grandstream UCM as the browser sees it. SNMP secrets never leave the server. */
 export interface UcmAppliance {
   id: string;
   name: string;
-  endpoint: string;
-  apiUsername: string;
+  host: string;
+  port: number;
+  version: SnmpVersion;
   branchId: string | null;
   enabled: boolean;
-  verifyTls: boolean;
-  hasPassword: boolean;
+  securityName: string | null;
+  securityLevel: SnmpSecurityLevel | null;
+  authProtocol: SnmpAuthProtocol | null;
+  privProtocol: SnmpPrivProtocol | null;
+  hasCommunity: boolean;
+  hasAuthKey: boolean;
+  hasPrivKey: boolean;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface UcmApplianceInput {
   name: string;
-  /** Full Grandstream HTTPS API URL, normally `https://host:8089/api`. */
-  endpoint: string;
-  apiUsername: string;
-  /** Blank on edit keeps the stored encrypted password. */
-  password?: string;
+  host: string;
+  port?: number;
+  version?: SnmpVersion;
+  /** Blank on edit keeps the stored encrypted credential. */
+  community?: string;
+  securityName?: string;
+  securityLevel?: SnmpSecurityLevel;
+  authProtocol?: SnmpAuthProtocol;
+  authKey?: string;
+  privProtocol?: SnmpPrivProtocol;
+  privKey?: string;
   branchId?: string | null;
   enabled?: boolean;
-  verifyTls?: boolean;
 }
 
 export interface UcmExtension {
   ucmId: string;
   extension: string;
+  /** Grandstream's SNMP MIB does not expose the configured full name. */
   name: string | null;
   accountType: string;
   state: UcmExtensionState;
-  /** One entry per registered endpoint; includes port when the UCM returns one. */
+  registered: boolean | null;
+  port: string | null;
+  voicemail: string | null;
+  /** Reserved for a future control-plane adapter; SNMP does not expose registration addresses. */
   addresses: string[];
 }
 
@@ -536,6 +551,41 @@ export interface UcmTrunk {
   name: string;
   host: string | null;
   type: string;
+  port: string | null;
+  status: string | null;
+  username: string | null;
+}
+
+export interface UcmCallStatistics {
+  total: number | null;
+  internal: number | null;
+  outbound: number | null;
+  inbound: number | null;
+  answered: number | null;
+  failed: number | null;
+  busy: number | null;
+  unanswered: number | null;
+  concurrent: number | null;
+}
+
+export interface UcmNetworkInterface {
+  status: string | null;
+  name: string | null;
+  mac: string | null;
+  ipAddress: string | null;
+  subnetMask: string | null;
+  gateway: string | null;
+  connectionType: string | null;
+  primaryDns: string | null;
+  secondaryDns: string | null;
+}
+
+export interface UcmSecurityAttack {
+  id: string;
+  at: string | null;
+  port: string | null;
+  ipAddress: string | null;
+  protocol: string | null;
 }
 
 /**
@@ -551,11 +601,22 @@ export interface UcmApplianceStatus {
   lastCheckedAt: string | null;
   lastOnlineAt: string | null;
   latencyMs: number | null;
+  hostName: string | null;
   model: string | null;
+  hardwareVersion: string | null;
   firmwareVersion: string | null;
   serialNumber: string | null;
   uptime: string | null;
-  systemTime: string | null;
+  diskUsage: string | null;
+  memoryUsage: string | null;
+  averageCpuLoad: string | null;
+  asteriskStatus: string | null;
+  cpuTopProcesses: string | null;
+  memoryTopProcesses: string | null;
+  calls: UcmCallStatistics;
+  lan: UcmNetworkInterface;
+  wan: UcmNetworkInterface;
+  attacks: UcmSecurityAttack[];
   error: string | null;
   trunks: UcmTrunk[];
 }

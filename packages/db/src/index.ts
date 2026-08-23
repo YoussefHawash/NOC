@@ -6,6 +6,7 @@ export * from './json-file-tunnel-watchdog-repository.js';
 export * from './json-file-snmp-repository.js';
 export * from './json-file-collector-repository.js';
 export * from './json-file-ucm-repository.js';
+export * from './ucm-record.js';
 export * from './json-file-voice-quality-repository.js';
 export * from './json-file-service-control-repository.js';
 export * from './postgres-repositories.js';
