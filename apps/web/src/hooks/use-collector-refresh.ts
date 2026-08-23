@@ -6,6 +6,7 @@ export interface CollectorBacked {
 }
 
 const FLOOR_SECONDS = 10;
+const LIVE_FLOOR_SECONDS = 1;
 const FALLBACK_SECONDS = 30;
 
 /**
@@ -33,4 +34,14 @@ export function useCollectorRefetchInterval<TData extends CollectorBacked>(): (q
     const cycleSeconds = query.state.data?.poller.intervalSeconds ?? FALLBACK_SECONDS;
     return Math.max(FLOOR_SECONDS, cycleSeconds, uiRefreshSeconds) * 1000;
   };
+}
+
+/** Live call state follows its collector directly, including a one-second cycle. */
+export function useLiveCollectorRefetchInterval<TData extends CollectorBacked>(): (query: {
+  state: { data: TData | undefined };
+}) => number {
+  return (query) => Math.max(
+    LIVE_FLOOR_SECONDS,
+    query.state.data?.poller.intervalSeconds ?? FALLBACK_SECONDS,
+  ) * 1000;
 }

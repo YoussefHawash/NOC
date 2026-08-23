@@ -32,6 +32,7 @@ place — monitoring scripts can be added without coupling them to the web tier.
 
 ```bash
 pnpm install
+python3 -m pip install -r services/requirements.txt
 cp .env.example .env
 
 # generate the two required keys

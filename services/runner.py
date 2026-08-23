@@ -74,7 +74,9 @@ class Runner:
         while not self._stop.is_set():
             await self._tick()
             try:
-                await asyncio.wait_for(self._stop.wait(), timeout=2)
+                # A fast service (notably live UCM extension state) may run once
+                # per second. Keep scheduler jitter well below that cadence.
+                await asyncio.wait_for(self._stop.wait(), timeout=0.2)
             except TimeoutError:
                 pass
         if self._tasks:

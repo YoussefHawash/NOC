@@ -57,6 +57,21 @@ export function createUcmRouter(
     }
   });
 
+  /** Fast extension snapshots are stored by their own one-second-capable service. */
+  router.get('/extensions', async (_req, res, next) => {
+    try {
+      if (!(await settings.isEnabled('ucm-extensions'))) {
+        return res.status(403).json({
+          error: 'feature_disabled',
+          message: 'UCM Extension Status is disabled in portal settings',
+        });
+      }
+      res.set('Cache-Control', 'no-store').json(await ucm.extensionsResponse());
+    } catch (error) {
+      next(error);
+    }
+  });
+
   router.post('/appliances', requireRole('admin'), async (req, res, next) => {
     try {
       const parsed = inputSchema.safeParse(req.body);

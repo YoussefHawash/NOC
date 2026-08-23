@@ -17,3 +17,4 @@ packages/db/generated/
 __pycache__/
 *.py[cod]
 .venv/
+packages/shared/generated/

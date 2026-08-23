@@ -350,7 +350,7 @@ export const FEATURES: FeatureManifest[] = [
     id: 'ucm',
     name: 'UCM Fleet',
     description:
-      'Monitor Grandstream UCM availability, SIP trunks, registered extensions, and their branch tunnel context.',
+      'Monitor Grandstream UCM availability, system identity, SIP trunks, and branch tunnel context. Extensions are collected separately by the Extensions feature.',
     category: 'monitoring',
     icon: 'PhoneCall',
     enabledByDefault: true,
@@ -400,7 +400,8 @@ export const FEATURES: FeatureManifest[] = [
   defineFeature({
     id: 'ucm-extensions',
     name: 'Extensions',
-    description: 'Search extension names, registered IP addresses, endpoint types, and live status by branch.',
+    description:
+      'Live extension register: names, registered IP addresses, endpoint types, and call state, collected on its own fast cycle so a ringing or in-use handset shows up while the call is still happening.',
     category: 'monitoring',
     icon: 'Users',
     enabledByDefault: true,
@@ -411,7 +412,42 @@ export const FEATURES: FeatureManifest[] = [
       order: 38,
       section: 'operations',
     },
-    settings: [],
+    settings: [
+      {
+        key: 'timeoutSeconds',
+        label: 'Request timeout',
+        type: 'duration',
+        description:
+          'Maximum time allowed for one extension listing. Keep it below the cycle time on the Services page, otherwise a slow UCM delays every later cycle.',
+        defaultValue: 5,
+        min: 1,
+        max: 60,
+        required: true,
+        group: 'Polling',
+      },
+      {
+        key: 'maxConcurrentPolls',
+        label: 'Concurrent UCM polls',
+        type: 'number',
+        description: 'How many UCMs are asked for their extensions at the same time.',
+        defaultValue: 4,
+        min: 1,
+        max: 20,
+        group: 'Polling',
+      },
+      {
+        key: 'retentionSeconds',
+        label: 'Sample retention',
+        type: 'duration',
+        description:
+          'How far back the extension sample window reaches. At a one-second cycle this window is also how much data is kept per UCM, so raise it deliberately.',
+        defaultValue: 900,
+        min: 300,
+        max: 86400,
+        required: true,
+        group: 'History',
+      },
+    ],
   }),
 
   defineFeature({

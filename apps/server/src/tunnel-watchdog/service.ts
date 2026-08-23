@@ -2,30 +2,22 @@ import { randomUUID } from 'node:crypto';
 import type { AuditRepository, ServiceControlRepository, TunnelWatchdogRepository } from '@noc/db';
 import type {
   CollectorSample,
-  TunnelHistoryState,
   TunnelProbe,
   TunnelProbeInput,
   TunnelProbeStatus,
   TunnelWatchdog,
   TunnelWatchdogInput,
   TunnelWatchdogResponse,
-  TunnelWatchdogState,
   TunnelWatchdogStatus,
 } from '@noc/shared';
-import { logger } from '../config/logger.js';
 import type { CollectorStore } from '../collectors/store.js';
 import type { SettingsService } from '../settings/service.js';
-import { pingFirewall, probeTcp, type FirewallPingResult } from './ping.js';
 
 const FEATURE_ID = 'tunnel-watchdog';
 const HISTORY_DAYS = 7;
 
 interface WatchdogSettings {
   pollIntervalSeconds: number;
-  timeoutSeconds: number;
-  maxConcurrentPings: number;
-  failuresBeforeDown: number;
-  degradedLatencyMs: number;
   retentionSeconds: number;
 }
 
@@ -38,16 +30,6 @@ export interface TunnelSnapshot {
   status: TunnelWatchdogStatus;
   gateway: TunnelWatchdogStatus;
   probes: TunnelProbeStatus[];
-}
-
-interface StatusFields {
-  state: TunnelWatchdogState;
-  lastCheckedAt: string | null;
-  lastUpAt: string | null;
-  latencyMs: number | null;
-  consecutiveFailures: number;
-  since: string | null;
-  error: string | null;
 }
 
 export class TunnelNotFoundError extends Error {
@@ -64,24 +46,11 @@ export class TunnelProbeNotFoundError extends Error {
   }
 }
 
-async function mapLimit<T>(items: T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {
-  let cursor = 0;
-  const runners = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
-    for (;;) {
-      const item = items[cursor++];
-      if (item === undefined) return;
-      await worker(item);
-    }
-  });
-  await Promise.all(runners);
-}
-
+/** API-side tunnel inventory and stored-snapshot reader. Collection lives in Python. */
 export class TunnelWatchdogService {
   private readonly statuses = new Map<string, TunnelWatchdogStatus>();
   private readonly gatewayStatuses = new Map<string, TunnelWatchdogStatus>();
   private readonly probeStatuses = new Map<string, TunnelProbeStatus>();
-  private readonly pollsInFlight = new Map<string, Promise<TunnelWatchdogStatus>>();
-  private cycleInFlight = false;
 
   constructor(
     private readonly repo: TunnelWatchdogRepository,
@@ -98,12 +67,6 @@ export class TunnelWatchdogService {
       this.gatewayStatuses.set(tunnelId, snapshot.gateway);
       for (const probe of snapshot.probes) this.probeStatuses.set(probe.probeId, probe);
     }
-  }
-
-  stop(): void {
-    void this.store.flush().catch((error) => {
-      logger.error({ err: error }, 'Failed to flush the Tunnel Watchdog collector store');
-    });
   }
 
   async response(): Promise<TunnelWatchdogResponse> {
@@ -295,130 +258,6 @@ export class TunnelWatchdogService {
     }
   }
 
-  async runServiceCycle(): Promise<Record<string, unknown>> {
-    if (!(await this.settings.isEnabled(FEATURE_ID))) {
-      return { skipped: 'feature disabled', tunnels: 0 };
-    }
-    const config = await this.readSettings();
-    if (this.cycleInFlight) {
-      return { skipped: 'cycle already running', tunnels: 0 };
-    }
-    this.cycleInFlight = true;
-    const started = Date.now();
-    let up = 0;
-    try {
-      const tunnels = (await this.repo.listTunnels()).filter((tunnel) => tunnel.enabled);
-      await mapLimit(tunnels, config.maxConcurrentPings, async (tunnel) => {
-        try {
-          const status = await this.pollOnce(tunnel, config);
-          if (status.state === 'up') up += 1;
-        } catch (error) {
-          logger.error({ err: error, tunnelId: tunnel.id }, 'Tunnel checks failed');
-        }
-      });
-      logger.debug({ tunnels: tunnels.length, durationMs: Date.now() - started }, 'Tunnel Watchdog cycle complete');
-      return { tunnels: tunnels.length, up, durationMs: Date.now() - started };
-    } finally {
-      this.cycleInFlight = false;
-    }
-  }
-
-  private async pollTunnel(tunnel: TunnelWatchdog, config: WatchdogSettings): Promise<TunnelWatchdogStatus> {
-    const checkedAt = new Date().toISOString();
-    const [gatewayResult, ...probeResults] = await Promise.all([
-      pingFirewall(tunnel.firewallIp, config.timeoutSeconds),
-      ...tunnel.probes
-        .filter((probe) => probe.enabled)
-        .map((probe) => probe.protocol === 'tcp'
-          ? probeTcp(probe.target, probe.port ?? 0, config.timeoutSeconds)
-          : pingFirewall(probe.target, config.timeoutSeconds)),
-    ]);
-
-    const gateway = this.buildGatewayStatus(tunnel.id, checkedAt, gatewayResult, config);
-    this.gatewayStatuses.set(tunnel.id, gateway);
-    const enabledProbes = tunnel.probes.filter((probe) => probe.enabled);
-    const probes = enabledProbes.map((probe, index) => {
-      const result = probeResults[index];
-      const status = this.buildProbeStatus(
-        tunnel.id,
-        probe.id,
-        checkedAt,
-        result ?? { reachable: false, latencyMs: null, unavailable: true, message: 'Probe did not run' },
-        config,
-      );
-      this.probeStatuses.set(probe.id, status);
-      return status;
-    });
-
-    const status = aggregateTunnelStatus(
-      tunnel.id,
-      checkedAt,
-      gateway,
-      probes,
-      this.statuses.get(tunnel.id),
-    );
-    this.statuses.set(tunnel.id, status);
-
-    // Two windows, two purposes: the collector store keeps every check at full
-    // resolution for the live view, the repository keeps five-minute rollups
-    // for the seven-day availability history.
-    await this.store.record(
-      tunnel.id,
-      checkedAt,
-      { status, gateway, probes },
-      {
-        at: checkedAt,
-        state: status.state,
-        latencyMs: gateway.latencyMs,
-        metrics: probeLatencies(probes),
-      },
-      config.retentionSeconds,
-    );
-    const retainSince = new Date(Date.now() - HISTORY_DAYS * 24 * 60 * 60 * 1000).toISOString();
-    await this.repo.recordCheck(
-      tunnel.id,
-      { at: checkedAt, state: status.state as TunnelHistoryState, latencyMs: gateway.latencyMs },
-      retainSince,
-    );
-    return status;
-  }
-
-  private pollOnce(tunnel: TunnelWatchdog, config: WatchdogSettings): Promise<TunnelWatchdogStatus> {
-    const active = this.pollsInFlight.get(tunnel.id);
-    if (active) return active;
-    const run = this.pollTunnel(tunnel, config).finally(() => {
-      if (this.pollsInFlight.get(tunnel.id) === run) this.pollsInFlight.delete(tunnel.id);
-    });
-    this.pollsInFlight.set(tunnel.id, run);
-    return run;
-  }
-
-  private buildGatewayStatus(
-    tunnelId: string,
-    checkedAt: string,
-    result: FirewallPingResult,
-    config: WatchdogSettings,
-  ): TunnelWatchdogStatus {
-    return {
-      tunnelId,
-      ...buildStatusFields(this.gatewayStatuses.get(tunnelId), checkedAt, result, config),
-    };
-  }
-
-  private buildProbeStatus(
-    tunnelId: string,
-    probeId: string,
-    checkedAt: string,
-    result: FirewallPingResult,
-    config: WatchdogSettings,
-  ): TunnelProbeStatus {
-    return {
-      tunnelId,
-      probeId,
-      ...buildStatusFields(this.probeStatuses.get(probeId), checkedAt, result, config),
-    };
-  }
-
   private async requireTunnel(id: string): Promise<TunnelWatchdog> {
     const tunnel = await this.repo.getTunnel(id);
     if (!tunnel) throw new TunnelNotFoundError();
@@ -433,10 +272,6 @@ export class TunnelWatchdogService {
     };
     return {
       pollIntervalSeconds: number('pollIntervalSeconds', 60),
-      timeoutSeconds: number('timeoutSeconds', 3),
-      maxConcurrentPings: number('maxConcurrentPings', 10),
-      failuresBeforeDown: number('failuresBeforeDown', 2),
-      degradedLatencyMs: number('degradedLatencyMs', 250),
       retentionSeconds: number('retentionSeconds', 3600),
     };
   }
@@ -471,87 +306,6 @@ export class TunnelWatchdogService {
       },
     });
   }
-}
-
-function buildStatusFields(
-  previous: StatusFields | undefined,
-  checkedAt: string,
-  result: FirewallPingResult,
-  config: WatchdogSettings,
-): StatusFields {
-  const failures = result.reachable
-    ? 0
-    : result.unavailable
-      ? (previous?.consecutiveFailures ?? 0)
-      : (previous?.consecutiveFailures ?? 0) + 1;
-  const state: TunnelWatchdogState = result.unavailable
-    ? 'unknown'
-    : !result.reachable
-      ? failures >= config.failuresBeforeDown ? 'down' : 'degraded'
-      : result.latencyMs !== null && result.latencyMs >= config.degradedLatencyMs
-        ? 'degraded'
-        : 'up';
-  return {
-    state,
-    lastCheckedAt: checkedAt,
-    lastUpAt: result.reachable ? checkedAt : (previous?.lastUpAt ?? null),
-    latencyMs: result.latencyMs,
-    consecutiveFailures: failures,
-    since: previous?.state === state ? (previous.since ?? checkedAt) : checkedAt,
-    error: state === 'up'
-      ? null
-      : result.reachable && result.latencyMs !== null
-        ? `Latency ${Math.round(result.latencyMs)} ms exceeds the ${config.degradedLatencyMs} ms threshold`
-        : result.message,
-  };
-}
-
-function aggregateTunnelStatus(
-  tunnelId: string,
-  checkedAt: string,
-  gateway: TunnelWatchdogStatus,
-  probes: TunnelProbeStatus[],
-  previous: TunnelWatchdogStatus | undefined,
-): TunnelWatchdogStatus {
-  const down = probes.filter((probe) => probe.state === 'down');
-  const impaired = probes.filter((probe) => probe.state === 'degraded');
-  const unknown = probes.filter((probe) => probe.state === 'unknown');
-  const anyProbeKnown = probes.some((probe) => probe.state !== 'unknown');
-  const state: TunnelWatchdogState = gateway.state === 'down'
-    ? 'down'
-    : gateway.state === 'unknown'
-      ? anyProbeKnown ? 'degraded' : 'unknown'
-      : gateway.state === 'degraded' || down.length > 0 || impaired.length > 0 || unknown.length > 0
-        ? 'degraded'
-        : 'up';
-  const error = gateway.state === 'down'
-    ? 'Firewall gateway is down'
-    : down.length > 0
-      ? `${down.length} of ${probes.length} ${down.length === 1 ? 'probe is' : 'probes are'} down`
-      : impaired.length > 0
-        ? `${impaired.length} of ${probes.length} ${impaired.length === 1 ? 'probe is' : 'probes are'} degraded`
-        : unknown.length > 0
-          ? `${unknown.length} of ${probes.length} ${unknown.length === 1 ? 'probe is' : 'probes are'} waiting for data`
-          : gateway.error;
-  return {
-    tunnelId,
-    state,
-    lastCheckedAt: checkedAt,
-    lastUpAt: state === 'up' ? checkedAt : (previous?.lastUpAt ?? null),
-    latencyMs: gateway.latencyMs,
-    consecutiveFailures: gateway.consecutiveFailures,
-    since: previous?.state === state ? (previous.since ?? checkedAt) : checkedAt,
-    error: state === 'up' ? null : error,
-  };
-}
-
-/** Per-probe latency for the sample series. A probe with no reply has no point. */
-function probeLatencies(probes: TunnelProbeStatus[]): Record<string, number> {
-  const metrics: Record<string, number> = {};
-  for (const probe of probes) {
-    if (probe.latencyMs !== null) metrics[probe.probeId] = probe.latencyMs;
-  }
-  return metrics;
 }
 
 function unknownStatus(tunnelId: string): TunnelWatchdogStatus {

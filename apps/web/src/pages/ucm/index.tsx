@@ -287,8 +287,7 @@ export function UcmPage() {
               {fleet.data.appliances.map((appliance) => {
                 const status = fleet.data.statuses[appliance.id];
                 if (!status) return null;
-                const extensionsIdle = status.extensions.filter((extension) => extension.state === 'idle').length;
-                const extensionsUnavailable = status.extensions.filter((extension) => extension.state === 'unavailable').length;
+                const extensions = fleet.data.extensions[appliance.id];
                 const linkedTunnels = fleet.data.tunnels.filter((tunnel) => appliance.branchId && tunnel.branchId === appliance.branchId);
                 const reachableTunnels = linkedTunnels.filter((tunnel) => fleet.data.tunnelStatuses[tunnel.id]?.state === 'up').length;
                 return (
@@ -314,9 +313,11 @@ export function UcmPage() {
                         <InfoRow label="Serial" value={status.serialNumber ?? '—'} mono />
                       </CardSection>
                       <CardSection title="Extensions">
-                        <CountRow value={status.extensions.length} label="Total" />
-                        <CountRow value={extensionsIdle} label="Idle" level="ok" />
-                        <CountRow value={extensionsUnavailable} label="Unavailable" level={extensionsUnavailable ? 'critical' : 'ok'} />
+                        <CountRow value={extensions?.total ?? 0} label="Total" />
+                        <CountRow value={extensions?.idle ?? 0} label="Idle" level="ok" />
+                        <CountRow value={extensions?.inUse ?? 0} label="In call" level={extensions?.inUse ? 'warn' : 'ok'} />
+                        <CountRow value={extensions?.ringing ?? 0} label="Ringing" level={extensions?.ringing ? 'warn' : 'ok'} />
+                        <CountRow value={extensions?.unavailable ?? 0} label="Unavailable" level={extensions?.unavailable ? 'critical' : 'ok'} />
                         <Button asChild variant="link" className="mt-2 h-auto px-0 text-xs"><Link to="/extensions">View extension list</Link></Button>
                       </CardSection>
                       <CardSection title="PBX trunks">

@@ -10,7 +10,7 @@ const updateSchema = z
   .object({
     enabled: z.boolean().optional(),
     executionMode: z.enum(['scheduled', 'on_demand']).optional(),
-    intervalSeconds: z.number().int().min(5).max(86_400).optional(),
+    intervalSeconds: z.number().int().min(1).max(86_400).optional(),
   })
   .strict()
   .refine(
@@ -65,7 +65,7 @@ export function createServicesRouter(
       if (!parsed.success) {
         return res.status(422).json({
           error: 'validation_failed',
-          message: 'Choose Scheduled or On demand, with a cycle time between 5 seconds and 24 hours',
+          message: 'Choose Scheduled or On demand, with a cycle time between 1 second and 24 hours',
         });
       }
       const actor = req.user!.email || req.user!.id;

@@ -6,8 +6,8 @@ interrupting a collection cycle.
 
 Each catalog module under `services/scripts/` exports a `ServiceSpec`. The
 Python runner handles discovery, scheduling, heartbeats, timeouts, run history,
-errors, and immediate-run commands. It launches a one-shot TypeScript collector
-in a separate process; that script contacts monitored systems, writes snapshots
+errors, and immediate-run commands. It launches a one-shot Python collector
+in a separate process; that module contacts monitored systems, writes snapshots
 to the shared store, and returns a JSON-safe summary. Express never performs the
 SNMP, ICMP/TCP, or UCM requests.
 
@@ -15,6 +15,8 @@ SNMP, ICMP/TCP, or UCM requests.
 
 ```bash
 # Uses DATA_DIR/services.json when DATABASE_URL is not set.
+python3 -m pip install -r services/requirements.txt
+pnpm features:export
 python3 -m services
 ```
 
@@ -36,7 +38,7 @@ production control plane; JSON is a single-machine development adapter.
 
 ## Add a service
 
-1. Add a one-shot collector such as `services/scripts/my-service.ts`.
+1. Add a one-shot collector such as `services/scripts/my_service.py`.
 2. Add its small Python `ServiceSpec` wrapper and import that wrapper in
    `services/catalog.py`.
 3. Restart the runner so it replaces the registered catalog.
@@ -51,6 +53,11 @@ never run automatically. An administrator can also change any registered script
 between **Scheduled** and **On demand** from the dashboard. On-demand scripts run
 only after `POST /api/services/:id/run`; the runner heartbeat does not execute
 their collection function.
+
+UCM collection is intentionally split in two. `ucm` collects the slower PBX
+identity, reachability, firmware, and trunk snapshot. `ucm-extensions` collects
+the live extension register independently and defaults to a one-second cycle,
+so changing live-call cadence does not multiply the heavier system requests.
 
 ## Keep it running
 

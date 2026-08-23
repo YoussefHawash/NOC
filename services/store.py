@@ -5,13 +5,14 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import uuid
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -74,18 +75,11 @@ class ServiceContext:
     async def database_health(self) -> dict[str, object]:
         return await asyncio.to_thread(self._store.database_health)
 
-    async def run_script(self, script: str) -> dict[str, object]:
-        """Run one collection script outside the API process and parse its result."""
+    async def run_python_module(self, module: str) -> dict[str, object]:
+        """Run one pure-Python collector outside the runner and parse its result."""
         def execute() -> dict[str, object]:
             completed = subprocess.run(
-                [
-                    "pnpm",
-                    "--filter",
-                    "@noc/server",
-                    "exec",
-                    "tsx",
-                    str(self._repo_root / script),
-                ],
+                [sys.executable, "-m", module],
                 cwd=self._repo_root,
                 capture_output=True,
                 text=True,
@@ -93,14 +87,14 @@ class ServiceContext:
             )
             if completed.returncode != 0:
                 detail = completed.stderr.strip() or completed.stdout.strip()
-                raise RuntimeError(detail or f"{script} exited with code {completed.returncode}")
+                raise RuntimeError(detail or f"{module} exited with code {completed.returncode}")
             for line in reversed(completed.stdout.splitlines()):
                 if line.startswith("NOC_SERVICE_RESULT="):
                     result = json.loads(line.removeprefix("NOC_SERVICE_RESULT="))
                     if not isinstance(result, dict):
-                        raise RuntimeError(f"{script} returned a non-object result")
+                        raise RuntimeError(f"{module} returned a non-object result")
                     return result
-            raise RuntimeError(f"{script} did not emit a service result")
+            raise RuntimeError(f"{module} did not emit a service result")
 
         return await asyncio.to_thread(execute)
 
@@ -247,7 +241,8 @@ class PostgresStore(Store):
                     cursor.execute(
                         '''UPDATE service_definitions SET status = %s, "lastFinishedAt" = NOW(),
                            "nextRunAt" = CASE WHEN "executionMode" = 'scheduled'
-                             THEN NOW() + (%s * INTERVAL '1 second') ELSE NULL END,
+                             THEN GREATEST("lastStartedAt" + (%s * INTERVAL '1 second'), NOW())
+                             ELSE NULL END,
                            "lastResult" = %s::jsonb,
                            "lastError" = %s WHERE id = %s''',
                         (
@@ -452,8 +447,12 @@ class JsonStore(Store):
         status = "failed" if error else "succeeded"
         now = datetime.now(timezone.utc)
         with self._locked() as data:
+            run_started_at = now
             for run in data["runs"]:
                 if run["id"] == run_id:
+                    run_started_at = datetime.fromisoformat(
+                        str(run["startedAt"]).replace("Z", "+00:00")
+                    )
                     run.update(
                         status=status,
                         finishedAt=now.isoformat().replace("+00:00", "Z"),
@@ -467,8 +466,9 @@ class JsonStore(Store):
                 status=status,
                 lastFinishedAt=now.isoformat().replace("+00:00", "Z"),
                 nextRunAt=(
-                    datetime.fromtimestamp(
-                        now.timestamp() + interval_seconds, timezone.utc
+                    max(
+                        run_started_at + timedelta(seconds=interval_seconds),
+                        now,
                     ).isoformat().replace("+00:00", "Z")
                     if service.get("executionMode", "scheduled") == "scheduled"
                     else None
@@ -508,7 +508,7 @@ class JsonStore(Store):
         for path in sorted(self._data_dir.glob("*-samples.json")):
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
-                snapshots = data.get("snapshots", {})
+                snapshots = data.get("subjects", {})
                 latest = max(
                     (entry.get("at", "") for entry in snapshots.values()),
                     default="",

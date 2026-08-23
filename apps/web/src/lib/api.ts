@@ -30,6 +30,7 @@ import type {
   TunnelWatchdogResponse,
   UcmAppliance,
   UcmApplianceInput,
+  UcmExtensionsResponse,
   UcmFleetResponse,
   VoiceQualityResponse,
 } from '@noc/shared';
@@ -176,6 +177,8 @@ export const api = {
 
   ucmFleet: () => request<UcmFleetResponse>('/ucm'),
 
+  ucmExtensions: () => request<UcmExtensionsResponse>('/ucm/extensions'),
+
   createUcm: (input: UcmApplianceInput) =>
     request<{ appliance: UcmAppliance }>('/ucm/appliances', {
       method: 'POST',
@@ -275,16 +278,6 @@ export const api = {
 
 function windowQuery(windowSeconds: number | undefined): string {
   return windowSeconds === undefined ? '' : `?windowSeconds=${windowSeconds}`;
-}
-
-/**
- * Every status page reads on the collector's own cadence: there is no point
- * asking more often than the server writes, and no reason to ask less. Kept
- * above a floor so a very short interval cannot turn the browser into a
- * polling loop of its own.
- */
-export function collectorRefetchMs(intervalSeconds: number | undefined): number {
-  return Math.max(10, intervalSeconds ?? 60) * 1000;
 }
 
 /** Full-page redirect into the Microsoft sign-in flow. */

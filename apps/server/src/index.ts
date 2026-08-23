@@ -12,7 +12,7 @@ import {
   parseEncryptionKey,
   type CollectorRepository,
 } from '@noc/db';
-import type { SnmpDeviceStatus, UcmApplianceStatus } from '@noc/shared';
+import type { SnmpDeviceStatus, UcmApplianceStatus, UcmExtensionsSnapshot } from '@noc/shared';
 import { assertProductionSafety, entraConfigured, env, localLoginEnabled } from './config/env.js';
 import { logger } from './config/logger.js';
 import { SettingsService } from './settings/service.js';
@@ -67,7 +67,8 @@ async function main(): Promise<void> {
   const snmpSamples = repositories.collector<SnmpDeviceStatus>('snmp-monitoring');
   const watchdogSamples = repositories.collector<TunnelSnapshot>('tunnel-watchdog');
   const ucmSamples = repositories.collector<UcmApplianceStatus>('ucm');
-  await Promise.all([snmpSamples.init(), watchdogSamples.init(), ucmSamples.init()]);
+  const ucmExtensionSamples = repositories.collector<UcmExtensionsSnapshot>('ucm-extensions');
+  await Promise.all([snmpSamples.init(), watchdogSamples.init(), ucmSamples.init(), ucmExtensionSamples.init()]);
 
   const encryptionKey = parseEncryptionKey(env.SETTINGS_ENCRYPTION_KEY);
   const settings = new SettingsService(settingsRepo, auditRepo, encryptionKey);
@@ -93,9 +94,10 @@ async function main(): Promise<void> {
     encryptionKey,
     watchdog,
     new CollectorStore(ucmSamples),
+    new CollectorStore(ucmExtensionSamples),
     servicesRepo,
   );
-  await Promise.all([snmp.init(), watchdog.init(), ucm.init()]);
+  await Promise.all([snmp.init(), watchdog.init()]);
 
   const app = createApp(
     settings,
@@ -134,15 +136,8 @@ async function main(): Promise<void> {
 
   const shutdown = (signal: string) => {
     logger.info({ signal }, 'Shutting down');
-    snmp.stop();
-    watchdog.stop();
-    ucm.stop();
     server.close(() => {
-      // Flush the buffered sample windows before the connection goes away,
-      // otherwise a clean restart loses the last few seconds of collection.
-      void Promise.all([snmpSamples.flush(), watchdogSamples.flush(), ucmSamples.flush()])
-        .catch((err) => logger.error({ err }, 'Failed to flush collector stores on shutdown'))
-        .then(() => repositories.disconnect())
+      void repositories.disconnect()
         .finally(() => process.exit(0));
     });
     // Don't hang forever on a stuck connection.

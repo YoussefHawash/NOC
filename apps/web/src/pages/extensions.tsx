@@ -11,10 +11,10 @@ import { Loader2, RefreshCw, Search, Server } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type {
   UcmAppliance,
-  UcmApplianceStatus,
   UcmExtension,
   UcmExtensionState,
-  UcmFleetResponse,
+  UcmExtensionsResponse,
+  UcmExtensionsSnapshot,
 } from '@noc/shared';
 import { EmptyState } from '@/components/empty-state';
 import { PageHeader } from '@/components/layout/page-header';
@@ -27,18 +27,18 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { api } from '@/lib/api';
-import { useCollectorRefetchInterval } from '@/hooks/use-collector-refresh';
+import { useLiveCollectorRefetchInterval } from '@/hooks/use-collector-refresh';
 
 interface ExtensionRow extends UcmExtension {
   appliance: UcmAppliance;
-  ucmStatus: UcmApplianceStatus;
+  ucmStatus: UcmExtensionsSnapshot;
 }
 
 export function ExtensionsPage() {
   const fleet = useQuery({
-    queryKey: ['ucm'],
-    queryFn: api.ucmFleet,
-    refetchInterval: useCollectorRefetchInterval<UcmFleetResponse>(),
+    queryKey: ['ucm-extensions'],
+    queryFn: api.ucmExtensions,
+    refetchInterval: useLiveCollectorRefetchInterval<UcmExtensionsResponse>(),
   });
   const branches = useQuery({ queryKey: ['branches'], queryFn: api.branches });
   const [branchFilter, setBranchFilter] = useState('all');
@@ -53,7 +53,7 @@ export function ExtensionsPage() {
       branchFilter === 'all'
         || (branchFilter === 'unassigned' ? !appliance.branchId : appliance.branchId === branchFilter));
     return appliances.flatMap((appliance): ExtensionRow[] => {
-      const status = fleet.data?.statuses[appliance.id];
+      const status = fleet.data?.snapshots[appliance.id];
       if (!status) return [];
       return status.extensions
         .filter((extension) => !query || [
@@ -80,6 +80,20 @@ export function ExtensionsPage() {
         }
       />
 
+      {fleet.data && !fleet.data.poller.running ? (
+        <Alert>
+          <Server className="size-4" />
+          <AlertTitle>
+            {fleet.data.poller.executionMode === 'on_demand'
+              ? 'Live extension collection is on demand'
+              : 'Live extension collection is paused'}
+          </AlertTitle>
+          <AlertDescription>
+            Enable scheduled UCM Extension Status collection on the Services page to follow calls live.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <BranchFilter value={branchFilter} onChange={setBranchFilter} branches={branches.data?.branches ?? []} />
         <div className="w-full space-y-2 sm:w-96">
@@ -94,7 +108,7 @@ export function ExtensionsPage() {
       {fleet.isLoading ? (
         <div className="flex items-center justify-center py-24"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>
       ) : fleet.isError ? (
-        <EmptyState icon="Users" title="Cannot load extensions" description="The UCM service is unavailable or disabled. Check UCM Fleet settings and try again." />
+        <EmptyState icon="Users" title="Cannot load extensions" description="The UCM Extension Status service is unavailable or disabled. Check Services and try again." />
       ) : !fleet.data?.appliances.length ? (
         <EmptyState
           icon="Users"
@@ -144,7 +158,7 @@ export function ExtensionsPage() {
         <EmptyState
           icon="Users"
           title={search ? 'No matching extensions' : 'No extension data yet'}
-          description={search ? 'Try a different number, name, IP address, or branch.' : 'Extension data appears after an enabled UCM completes its first successful API poll.'}
+          description={search ? 'Try a different number, name, IP address, or branch.' : 'Extension data appears after the UCM Extension Status service completes its first successful poll.'}
         />
       )}
 

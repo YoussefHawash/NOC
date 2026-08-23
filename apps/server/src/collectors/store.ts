@@ -1,5 +1,5 @@
 import type { CollectorRepository } from '@noc/db';
-import type { CollectorSample, SnmpVarbind } from '@noc/shared';
+import type { CollectorSample } from '@noc/shared';
 
 /**
  * The window every poller writes into and every read endpoint serves from.
@@ -26,49 +26,18 @@ export class CollectorStore<TSnapshot> {
     return live;
   }
 
-  async record(
-    subjectId: string,
-    at: string,
-    snapshot: TSnapshot,
-    sample: CollectorSample | null,
-    retentionSeconds: number,
-  ): Promise<void> {
-    const retainSince = new Date(Date.now() - retentionSeconds * 1000).toISOString();
-    await this.repo.record({ subjectId, at, snapshot }, sample, retainSince);
-  }
-
   /** Samples for one subject, oldest first, clamped to the retention window. */
   series(subjectId: string, windowSeconds: number): Promise<CollectorSample[]> {
     return this.repo.series(subjectId, sinceIso(windowSeconds));
   }
 
-  allSeries(windowSeconds: number): Promise<Record<string, CollectorSample[]>> {
-    return this.repo.allSeries(sinceIso(windowSeconds));
-  }
-
   async forget(subjectId: string): Promise<void> {
     await this.repo.forget(subjectId);
-  }
-
-  flush(): Promise<void> {
-    return this.repo.flush();
+    await this.repo.flush();
   }
 
 }
 
 function sinceIso(windowSeconds: number): string {
   return new Date(Date.now() - windowSeconds * 1000).toISOString();
-}
-
-/**
- * SNMP counters arrive as strings so 64-bit values survive the wire. Values
- * beyond 2^53 lose precision here, which is acceptable for a chart and never
- * used for the displayed value — the snapshot keeps the exact string.
- */
-export function numericVarbind(varbind: SnmpVarbind | undefined): number | null {
-  if (!varbind) return null;
-  if (typeof varbind.value === 'number') return Number.isFinite(varbind.value) ? varbind.value : null;
-  if (typeof varbind.value !== 'string' || !/^-?\d+(\.\d+)?$/.test(varbind.value)) return null;
-  const parsed = Number(varbind.value);
-  return Number.isFinite(parsed) ? parsed : null;
 }

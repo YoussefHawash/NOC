@@ -10,21 +10,22 @@
     "pnpm": ">=10"
   },
   "scripts": {
-    "dev": "concurrently -n server,web,services -c cyan,magenta,green \"pnpm dev:server\" \"pnpm dev:web\" \"pnpm dev:services\"",
+    "dev": "pnpm features:export && concurrently -n server,web,services -c cyan,magenta,green \"pnpm dev:server\" \"pnpm dev:web\" \"pnpm dev:services\"",
     "dev:server": "pnpm --filter @noc/server dev",
     "dev:web": "pnpm --filter @noc/web dev",
     "dev:services": "python3 -m services",
+    "features:export": "pnpm --filter @noc/server exec tsx ../../packages/shared/scripts/export-features.ts",
     "build": "pnpm --filter @noc/web build",
     "start": "pnpm --filter @noc/server start",
-    "start:services": "python3 -m services",
+    "start:services": "pnpm features:export && python3 -m services",
     "typecheck": "pnpm -r typecheck",
     "lint": "pnpm -r --if-present lint",
-    "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules apps/web/dist packages/db/generated",
+    "clean": "rm -rf node_modules apps/*/node_modules packages/*/node_modules apps/web/dist packages/db/generated packages/shared/generated",
     "db:generate": "pnpm --filter @noc/db prisma:generate",
     "db:migrate": "pnpm --filter @noc/db prisma:migrate",
     "db:deploy": "pnpm --filter @noc/db prisma:deploy",
     "db:studio": "pnpm --filter @noc/db prisma:studio",
-    "postinstall": "pnpm db:generate"
+    "postinstall": "pnpm db:generate && pnpm features:export"
   },
   "devDependencies": {
     "concurrently": "^9.1.0",

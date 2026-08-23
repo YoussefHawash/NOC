@@ -48,6 +48,7 @@ export class JsonFileCollectorRepository<TSnapshot> implements CollectorReposito
   }
 
   async latestAll(): Promise<CollectorSnapshot<TSnapshot>[]> {
+    await this.refreshFromDisk();
     return Object.entries(this.data.subjects).map(([subjectId, subject]) => ({
       subjectId,
       at: subject.at,
@@ -73,12 +74,14 @@ export class JsonFileCollectorRepository<TSnapshot> implements CollectorReposito
   }
 
   async series(subjectId: string, since: string): Promise<CollectorSample[]> {
+    await this.refreshFromDisk();
     const subject = this.data.subjects[subjectId];
     if (!subject) return [];
     return structuredClone(subject.samples.filter((sample) => sample.at >= since));
   }
 
   async allSeries(since: string): Promise<Record<string, CollectorSample[]>> {
+    await this.refreshFromDisk();
     return Object.fromEntries(
       Object.entries(this.data.subjects).map(([subjectId, subject]) => [
         subjectId,
@@ -88,6 +91,7 @@ export class JsonFileCollectorRepository<TSnapshot> implements CollectorReposito
   }
 
   async forget(subjectId: string): Promise<void> {
+    await this.refreshFromDisk();
     if (!(subjectId in this.data.subjects)) return;
     delete this.data.subjects[subjectId];
     this.markDirty();
@@ -112,6 +116,11 @@ export class JsonFileCollectorRepository<TSnapshot> implements CollectorReposito
     }, FLUSH_INTERVAL_MS);
     // Monitoring data is never a reason to keep the process alive.
     this.flushTimer.unref();
+  }
+
+  /** Python collectors are separate processes, so API reads must observe disk. */
+  private async refreshFromDisk(): Promise<void> {
+    if (!this.dirty) this.data = await this.read();
   }
 
   private write(): Promise<void> {

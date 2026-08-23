@@ -123,7 +123,7 @@ function ServiceRow({
   });
 
   const parsedCycle = Number(cycle);
-  const validCycle = Number.isInteger(parsedCycle) && parsedCycle >= 5 && parsedCycle <= 86_400;
+  const validCycle = Number.isInteger(parsedCycle) && parsedCycle >= 1 && parsedCycle <= 86_400;
   const cycleDirty = validCycle && parsedCycle !== service.intervalSeconds;
 
   return (
@@ -171,7 +171,7 @@ function ServiceRow({
                 id={`cycle-${service.id}`}
                 type="number"
                 inputMode="numeric"
-                min={5}
+                min={1}
                 max={86_400}
                 value={cycle}
                 disabled={!canAdmin || update.isPending}

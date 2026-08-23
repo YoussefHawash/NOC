@@ -538,6 +538,13 @@ export interface UcmTrunk {
   type: string;
 }
 
+/**
+ * Appliance reachability and identity, written by the `ucm` service.
+ *
+ * Extensions are deliberately absent: they change on every call and are
+ * collected on their own, much faster cycle. Carrying them here would tie the
+ * live call view to the slow appliance cycle.
+ */
 export interface UcmApplianceStatus {
   ucmId: string;
   state: UcmReachability;
@@ -550,8 +557,33 @@ export interface UcmApplianceStatus {
   uptime: string | null;
   systemTime: string | null;
   error: string | null;
-  extensions: UcmExtension[];
   trunks: UcmTrunk[];
+}
+
+/** One UCM's extension estate, written by the `ucm-extensions` service. */
+export interface UcmExtensionsSnapshot {
+  ucmId: string;
+  state: UcmReachability;
+  lastCheckedAt: string | null;
+  latencyMs: number | null;
+  error: string | null;
+  extensions: UcmExtension[];
+}
+
+/**
+ * Counts only. The fleet page shows the size and shape of an estate without
+ * carrying every extension of every UCM on the appliance cycle.
+ */
+export interface UcmExtensionSummary {
+  ucmId: string;
+  state: UcmReachability;
+  lastCheckedAt: string | null;
+  total: number;
+  registered: number;
+  idle: number;
+  inUse: number;
+  ringing: number;
+  unavailable: number;
 }
 
 export interface UcmPollerInfo {
@@ -565,9 +597,18 @@ export interface UcmPollerInfo {
 export interface UcmFleetResponse {
   appliances: UcmAppliance[];
   statuses: Record<string, UcmApplianceStatus>;
+  /** Extension totals per UCM, summarised from the `ucm-extensions` collector. */
+  extensions: Record<string, UcmExtensionSummary>;
   /** Network tunnels from Tunnel Watchdog, grouped onto a UCM through their shared branch. */
   tunnels: TunnelWatchdog[];
   tunnelStatuses: Record<string, TunnelWatchdogStatus>;
+  poller: UcmPollerInfo;
+}
+
+/** The live register: every extension of every UCM, on its own fast cycle. */
+export interface UcmExtensionsResponse {
+  appliances: UcmAppliance[];
+  snapshots: Record<string, UcmExtensionsSnapshot>;
   poller: UcmPollerInfo;
 }
 

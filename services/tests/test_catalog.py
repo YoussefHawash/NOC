@@ -7,11 +7,14 @@ from services.store import JsonStore
 
 
 class ServiceCatalogTest(unittest.TestCase):
-    def test_catalog_contains_the_three_portal_collectors(self) -> None:
+    def test_catalog_contains_the_four_portal_collectors(self) -> None:
         self.assertEqual(
             {service.id for service in SERVICES},
-            {"snmp-monitoring", "tunnel-watchdog", "ucm"},
+            {"snmp-monitoring", "tunnel-watchdog", "ucm", "ucm-extensions"},
         )
+        extensions = next(service for service in SERVICES if service.id == "ucm-extensions")
+        self.assertEqual(extensions.interval_seconds, 1)
+        self.assertTrue(all(service.script.endswith(".py") for service in SERVICES))
 
     def test_sync_removes_retired_placeholder_services(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -26,7 +29,7 @@ class ServiceCatalogTest(unittest.TestCase):
 
             self.assertEqual(
                 {row["id"] for row in store.services()},
-                {"snmp-monitoring", "tunnel-watchdog", "ucm"},
+                {"snmp-monitoring", "tunnel-watchdog", "ucm", "ucm-extensions"},
             )
 
 

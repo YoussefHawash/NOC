@@ -17,11 +17,11 @@ Browser (React SPA) --> API/control plane (Node + Express) --> Entra ID
         ^
         | results, heartbeats, run history
         |
-Isolated runner (24/7) --> one-shot collector scripts --> monitored systems
+Isolated runner (24/7) --> one-shot Python collectors --> monitored systems
 ```
 
 The API owns authentication, configuration, and stored-data reads. The Python
-runner owns scheduling and launches one-shot TypeScript collectors in separate
+runner owns scheduling and launches one-shot Python collectors in separate
 processes. They share durable state, but collection never runs inside an HTTP
 request. The browser holds no tokens and no secrets.
 
@@ -214,7 +214,8 @@ than forcing measurements into the configuration models.
 
 ### 5.1 The collector store
 
-Every poller — SNMP, Tunnel Watchdog, UCM — writes through one contract:
+Every poller — SNMP, Tunnel Watchdog, UCM system state, and UCM extension state —
+writes through one contract:
 
 ```ts
 interface CollectorRepository<TSnapshot> {
@@ -249,7 +250,7 @@ erased the state of the whole network. Now:
   replayed — stale is not current, and an NOC that shows one as the other is
   worse than one that says "unknown".
 - **Storage stays swappable.** JSON files (`DATA_DIR/<feature>-samples.json`,
-  buffered and written at most every two seconds) for zero-setup local work;
+  atomically written by each Python collector) for zero-setup local work;
   `collector_snapshots` + `collector_samples` on PostgreSQL, namespaced by
   feature id, in production.
 
@@ -270,6 +271,11 @@ Mode and cycle changes take effect on the next scheduler tick. A manual command 
 deduplicated while pending, claimed with row locking in PostgreSQL, and completed
 with its run. The API treats an old heartbeat as `stale`; it never infers that a
 process is healthy from a previously successful result.
+
+UCM uses two definitions and two collector namespaces: `ucm` for reachability,
+identity, firmware, and trunks, and `ucm-extensions` for the fast-changing live
+extension register. The latter supports a one-second cycle without forcing the
+heavier system-status requests onto the same cadence.
 
 ---
 
@@ -340,9 +346,8 @@ Settings form renders inline against the offending input.
 
 ## 10. Deliberate non-goals (for now)
 
-- The SNMP, Tunnel Watchdog, and UCM feature modules still contain compatibility
-  pollers while their protocol implementations are ported. New scheduled work
-  belongs in `services/scripts/`; it must not add another API-process timer.
+- Protocol collection belongs in `services/scripts/`; API feature modules own
+  inventory, configuration mutations, and stored-data reads only.
 - No multi-tenancy. One portal, one organization, many branches.
 - No long-term time-series storage. The collector window is deliberately short
   (an hour by default) and lives beside the configuration data. Retention
