@@ -135,8 +135,7 @@ export function TunnelWatchdogPage() {
     setPollingId(tunnel.id);
     try {
       await api.collectTunnel(tunnel.id);
-      await queryClient.invalidateQueries({ queryKey: ['tunnel-watchdog'] });
-      toast.success(`${tunnel.name} checks completed`);
+      toast.success(`Tunnel checks queued; ${tunnel.name} will update from stored results`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not ping the firewall');
     } finally {
@@ -242,7 +241,7 @@ export function TunnelWatchdogPage() {
               <div className="space-y-2">
                 <Label htmlFor="firewall-ip">Firewall IP</Label>
                 <Input id="firewall-ip" value={draft.firewallIp} required inputMode="decimal" placeholder="10.6.0.1" aria-describedby="firewall-ip-help" onChange={(event) => setDraft({ ...draft, firewallIp: event.target.value })} />
-                <p id="firewall-ip-help" className="text-xs text-muted-foreground">Ping runs from the API server, inside its network path.</p>
+                <p id="firewall-ip-help" className="text-xs text-muted-foreground">Ping runs from the standalone service host, inside its network path.</p>
               </div>
               <div className="space-y-2">
                 <Label htmlFor="tunnel-branch">Branch (optional)</Label>
@@ -273,8 +272,8 @@ export function TunnelWatchdogPage() {
       {data && !data.poller.running ? (
         <Alert>
           <ShieldCheck className="size-4" />
-          <AlertTitle>Monitoring is paused in Settings</AlertTitle>
-          <AlertDescription>Saved tunnels and history remain available, but the server is not running scheduled pings.</AlertDescription>
+          <AlertTitle>{data.poller.executionMode === 'on_demand' ? 'Tunnel checks run on demand' : 'Scheduled monitoring is paused'}</AlertTitle>
+          <AlertDescription>Saved tunnels and history remain available; use Run now when you need a fresh cycle.</AlertDescription>
         </Alert>
       ) : null}
 
@@ -286,7 +285,7 @@ export function TunnelWatchdogPage() {
         <EmptyState
           icon="ShieldCheck"
           title="No tunnels are being watched"
-          description="Add a branch firewall IP. The API server will ping it on schedule and build a truthful availability history from the first reply onward."
+          description="Add a branch firewall IP. The standalone service will ping it on schedule and build availability history from the first reply onward."
           action={canEdit ? <Button size="sm" onClick={openCreate}><Plus /> Add first tunnel</Button> : undefined}
         />
       ) : expanded ? (

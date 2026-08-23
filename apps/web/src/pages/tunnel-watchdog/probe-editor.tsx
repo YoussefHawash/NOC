@@ -37,7 +37,7 @@ export function ProbeEditor({
       <div className="mb-4">
         <h3 className="text-sm font-semibold">{editing ? 'Edit probe' : `Add probe to ${tunnelName}`}</h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          Check a host or service behind this firewall from the API server.
+          Check a host or service behind this firewall from the standalone collector.
         </p>
       </div>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-[1.1fr_1.1fr_0.7fr_0.6fr_auto]">

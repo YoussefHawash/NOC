@@ -4,10 +4,12 @@
 the Express API and the React dashboard. A web deployment can restart without
 interrupting a collection cycle.
 
-Each module under `services/scripts/` exports one `ServiceSpec` and one async
-collection function. The shared runner handles discovery, scheduling,
-heartbeats, timeouts, run history, errors, and immediate-run commands. A script
-only fetches or derives its data and returns a JSON-safe result.
+Each catalog module under `services/scripts/` exports a `ServiceSpec`. The
+Python runner handles discovery, scheduling, heartbeats, timeouts, run history,
+errors, and immediate-run commands. It launches a one-shot TypeScript collector
+in a separate process; that script contacts monitored systems, writes snapshots
+to the shared store, and returns a JSON-safe summary. Express never performs the
+SNMP, ICMP/TCP, or UCM requests.
 
 ## Run locally
 
@@ -34,14 +36,15 @@ production control plane; JSON is a single-machine development adapter.
 
 ## Add a service
 
-1. Add `services/scripts/my_service.py` with a `ServiceSpec` and `collect`.
-2. Import it in `services/catalog.py`.
-3. Restart the runner once so it syncs the definition.
+1. Add a one-shot collector such as `services/scripts/my-service.ts`.
+2. Add its small Python `ServiceSpec` wrapper and import that wrapper in
+   `services/catalog.py`.
+3. Restart the runner so it replaces the registered catalog.
 
 The service immediately gains persisted cycle configuration, enable/disable,
-heartbeat monitoring, bounded history, timeout handling, and “Run now.” Do not
-put credentials in a result: `lastResult` is deliberately visible to every
-signed-in portal user.
+heartbeat monitoring, bounded history, timeout handling, and “Run now.” Only
+the collector process may contact the external system. Do not put credentials
+in a result: `lastResult` is visible to every signed-in portal user.
 
 Set `execution_mode="on_demand"` on the `ServiceSpec` when a new script should
 never run automatically. An administrator can also change any registered script

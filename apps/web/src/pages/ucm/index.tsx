@@ -124,10 +124,8 @@ export function UcmPage() {
   async function collectNow(appliance: UcmAppliance) {
     setPollingId(appliance.id);
     try {
-      const { status } = await api.collectUcm(appliance.id);
-      await queryClient.invalidateQueries({ queryKey: ['ucm'] });
-      if (status.state === 'online') toast.success(`${appliance.name} is online`);
-      else toast.error(`${appliance.name} is offline${status.error ? `: ${status.error}` : ''}`);
+      await api.collectUcm(appliance.id);
+      toast.success(`UCM collection queued; ${appliance.name} will update from stored results`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not refresh the UCM');
     } finally {
@@ -261,7 +259,7 @@ export function UcmPage() {
       {fleet.data && !fleet.data.poller.running ? (
         <Alert>
           <PhoneCall className="size-4" />
-          <AlertTitle>Scheduled UCM polling is paused</AlertTitle>
+          <AlertTitle>{fleet.data.poller.executionMode === 'on_demand' ? 'UCM runs on demand' : 'Scheduled UCM polling is paused'}</AlertTitle>
           <AlertDescription>Saved UCMs and their last successful status remain visible.</AlertDescription>
         </Alert>
       ) : null}
@@ -282,7 +280,7 @@ export function UcmPage() {
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
               <span><strong className="font-semibold">{fleet.data.appliances.length}</strong> <span className="text-muted-foreground">UCMs</span></span>
               <span className="inline-flex items-center gap-2"><StatusDot level={fleet.data.appliances.every((item) => fleet.data.statuses[item.id]?.state === 'online') ? 'ok' : fleet.data.appliances.some((item) => fleet.data.statuses[item.id]?.state === 'online') ? 'warn' : 'critical'} /><strong className="font-semibold">{fleet.data.appliances.filter((item) => fleet.data.statuses[item.id]?.state === 'online').length}</strong> <span className="text-muted-foreground">online</span></span>
-              <span className="ml-auto text-xs text-muted-foreground">Refreshes every {fleet.data.poller.intervalSeconds}s</span>
+              <span className="ml-auto text-xs text-muted-foreground">{fleet.data.poller.running ? `Refreshes every ${fleet.data.poller.intervalSeconds}s` : 'On demand'}</span>
             </div>
 
             <div className="space-y-5">

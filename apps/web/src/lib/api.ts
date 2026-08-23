@@ -19,21 +19,17 @@ import type {
   SnmpAgentInstallResult,
   SnmpDeviceDetailResponse,
   SnmpDeviceInput,
-  SnmpDeviceStatus,
   SnmpDevicesResponse,
   SnmpMibModule,
   SnmpMibObjectDefinition,
   SnmpObjectInput,
-  SnmpSystemInfo,
   TunnelWatchdog,
   TunnelWatchdogInput,
   TunnelProbe,
   TunnelProbeInput,
   TunnelWatchdogResponse,
-  TunnelWatchdogStatus,
   UcmAppliance,
   UcmApplianceInput,
-  UcmApplianceStatus,
   UcmFleetResponse,
   VoiceQualityResponse,
 } from '@noc/shared';
@@ -152,9 +148,9 @@ export const api = {
   deleteTunnel: (id: string) =>
     request<void>(`/tunnel-watchdog/tunnels/${id}`, { method: 'DELETE' }),
 
-  /** Asks the server to run this tunnel's checks now. Throttled server-side. */
+  /** Queues the standalone tunnel service. */
   collectTunnel: (id: string) =>
-    request<{ status: TunnelWatchdogStatus }>(`/tunnel-watchdog/tunnels/${id}/collect`, {
+    request<{ commandId: string; message: string }>(`/tunnel-watchdog/tunnels/${id}/collect`, {
       method: 'POST',
     }),
 
@@ -194,9 +190,9 @@ export const api = {
 
   deleteUcm: (id: string) => request<void>(`/ucm/appliances/${id}`, { method: 'DELETE' }),
 
-  /** Asks the server to refresh this UCM now. Throttled server-side. */
+  /** Queues the standalone UCM service. */
   collectUcm: (id: string) =>
-    request<{ status: UcmApplianceStatus }>(`/ucm/appliances/${id}/collect`, { method: 'POST' }),
+    request<{ commandId: string; message: string }>(`/ucm/appliances/${id}/collect`, { method: 'POST' }),
 
   ucmHistory: (id: string, windowSeconds?: number) =>
     request<CollectorSeriesResponse>(`/ucm/appliances/${id}/history${windowQuery(windowSeconds)}`),
@@ -241,18 +237,12 @@ export const api = {
 
   deleteSnmpDevice: (id: string) => request<void>(`/snmp/devices/${id}`, { method: 'DELETE' }),
 
-  /** Asks the server to poll this device now. Throttled server-side. */
+  /** Queues the standalone SNMP service. */
   collectSnmpDevice: (id: string) =>
-    request<{ status: SnmpDeviceStatus }>(`/snmp/devices/${id}/collect`, { method: 'POST' }),
+    request<{ commandId: string; message: string }>(`/snmp/devices/${id}/collect`, { method: 'POST' }),
 
   snmpDeviceHistory: (id: string, windowSeconds?: number) =>
     request<CollectorSeriesResponse>(`/snmp/devices/${id}/history${windowQuery(windowSeconds)}`),
-
-  testSnmpDevice: (id: string) =>
-    request<{ ok: boolean; message: string; latencyMs: number | null; system: SnmpSystemInfo }>(
-      `/snmp/devices/${id}/test`,
-      { method: 'POST' },
-    ),
 
   addSnmpObject: (deviceId: string, input: SnmpObjectInput) =>
     request<{ device: SnmpDevice }>(`/snmp/devices/${deviceId}/objects`, {

@@ -45,7 +45,7 @@ export function pingFirewall(host: string, timeoutSeconds: number): Promise<Fire
             reachable: false,
             latencyMs: null,
             unavailable: true,
-            message: 'Ping is not installed on the API server',
+            message: 'Ping is not installed on the collector host',
           });
           return;
         }

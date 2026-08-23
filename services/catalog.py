@@ -1,9 +1,9 @@
 from services.models import ServiceSpec
-from services.scripts import collector_freshness, fleet_inventory, runtime_health
+from services.scripts import snmp_monitoring, tunnel_watchdog, ucm
 
 
 SERVICES: tuple[ServiceSpec, ...] = (
-    runtime_health.SERVICE,
-    fleet_inventory.SERVICE,
-    collector_freshness.SERVICE,
+    snmp_monitoring.SERVICE,
+    tunnel_watchdog.SERVICE,
+    ucm.SERVICE,
 )

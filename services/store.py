@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import socket
+import subprocess
 import tempfile
 import threading
 import time
@@ -60,8 +61,9 @@ class Store(ABC):
 
 
 class ServiceContext:
-    def __init__(self, store: Store):
+    def __init__(self, store: Store, repo_root: Path | None = None):
         self._store = store
+        self._repo_root = repo_root or Path(__file__).resolve().parent.parent
 
     async def inventory_counts(self) -> dict[str, int]:
         return await asyncio.to_thread(self._store.inventory_counts)
@@ -71,6 +73,36 @@ class ServiceContext:
 
     async def database_health(self) -> dict[str, object]:
         return await asyncio.to_thread(self._store.database_health)
+
+    async def run_script(self, script: str) -> dict[str, object]:
+        """Run one collection script outside the API process and parse its result."""
+        def execute() -> dict[str, object]:
+            completed = subprocess.run(
+                [
+                    "pnpm",
+                    "--filter",
+                    "@noc/server",
+                    "exec",
+                    "tsx",
+                    str(self._repo_root / script),
+                ],
+                cwd=self._repo_root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if completed.returncode != 0:
+                detail = completed.stderr.strip() or completed.stdout.strip()
+                raise RuntimeError(detail or f"{script} exited with code {completed.returncode}")
+            for line in reversed(completed.stdout.splitlines()):
+                if line.startswith("NOC_SERVICE_RESULT="):
+                    result = json.loads(line.removeprefix("NOC_SERVICE_RESULT="))
+                    if not isinstance(result, dict):
+                        raise RuntimeError(f"{script} returned a non-object result")
+                    return result
+            raise RuntimeError(f"{script} did not emit a service result")
+
+        return await asyncio.to_thread(execute)
 
 
 class PostgresStore(Store):
@@ -119,6 +151,10 @@ class PostgresStore(Store):
                         spec.timeout_seconds,
                     ),
                 )
+            cursor.execute(
+                'DELETE FROM service_definitions WHERE NOT (id = ANY(%s))',
+                ([spec.id for spec in specs],),
+            )
 
     def services(self) -> list[dict[str, object]]:
         with self._cursor() as cursor:
@@ -321,6 +357,17 @@ class JsonStore(Store):
             services = data["services"]
             assert isinstance(services, dict)
             now = iso_now()
+            registered_ids = {spec.id for spec in specs}
+            for service_id in list(services):
+                if service_id not in registered_ids:
+                    del services[service_id]
+            data["commands"] = [
+                command for command in data["commands"]
+                if command["serviceId"] in registered_ids
+            ]
+            data["runs"] = [
+                run for run in data["runs"] if run["serviceId"] in registered_ids
+            ]
             for spec in specs:
                 current = services.get(spec.id, {})
                 services[spec.id] = {

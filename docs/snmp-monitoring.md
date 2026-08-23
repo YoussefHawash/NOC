@@ -6,18 +6,17 @@ which MIB objects to collect from each one.
 - Feature id: `snmp-monitoring` (Settings → Features → SNMP monitoring)
 - Page: **Network → SNMP Monitoring** (`/snmp`)
 - API: `/api/snmp/*`
-- Storage: `data/snmp.json` (devices) and `data/mibs/*.mib` (uploaded modules)
+- Storage: `data/snmp.json` (devices), `data/snmp-monitoring-samples.json`
+  (results), and `data/mibs/*.mib` (uploaded modules)
 
 ---
 
 ## Where the SNMP software runs
 
-**There is nothing to install for polling.** The SNMP *manager* — the side that
-sends the GET and walk requests — is part of the API server (`apps/server`), so
-it runs wherever you host the portal. No collector, no agent, no sidecar. When
-the process starts it schedules a poll cycle and keeps cycling for as long as it
-runs, whether or not anyone has the portal open; when it shuts down the schedule
-stops with it.
+The SNMP *manager*—the side that sends GET and walk requests—runs in the
+standalone service process, not Express. Start it with `python3 -m services` (or
+the supplied systemd unit). The API only manages device configuration, queues
+commands, and reads stored snapshots.
 
 Requirements on the host:
 
@@ -75,7 +74,6 @@ it to an untrusted network — SNMP v1/v2c community strings travel in clear tex
 
 | Setting | Meaning |
 | ------- | ------- |
-| Poll interval | How often every enabled device is polled. 60s suits most access switches. |
 | Request timeout | How long to wait for a reply before retrying. |
 | Retries | Extra attempts after a timeout. SNMP is UDP; one retry absorbs a dropped packet. |
 | Concurrent polls | How many devices are polled at once. |
@@ -89,12 +87,12 @@ it to an untrusted network — SNMP v1/v2c community strings travel in clear tex
 | Agent community string | Read-only v2c community used by the installed local agent. |
 | Allow server-side installation | Explicit safety gate for the Ubuntu install action. |
 
-Every one of these can also come from the environment
-(`NOC_SNMP_MONITORING_POLL_INTERVAL_SECONDS`, and so on), in which case the
-Settings page shows it locked.
+These values can also come from the environment, in which case the Settings
+page shows them locked. Configure the cycle time and Scheduled/On demand mode on
+the **Services** page.
 
-Turning the feature **off** stops the poll loop. The page then says polling is
-paused and shows the last known state rather than pretending the data is fresh.
+Turning the feature **off** makes the standalone cycle skip collection. The page
+shows the last stored state rather than pretending the data is fresh.
 
 ---
 
@@ -118,8 +116,9 @@ they touch disk and are never sent to the browser: an edit form shows
 "Stored — leave blank to keep", and saving with the field blank keeps the stored
 value. Losing the encryption key means re-entering every credential.
 
-**Test** does one round trip and reports what answered. **Poll now** runs a full
-collection immediately, outside the schedule.
+**Poll now** queues the standalone SNMP service. The HTTP request returns after
+the durable command is stored; the page updates when the service writes its
+result.
 
 ---
 
@@ -178,15 +177,10 @@ it, and is clamped to the configured retention.
 
 ### Collecting on demand
 
-`POST /api/snmp/devices/:id/collect` (operator) asks the server to run a cycle
-for one device now rather than waiting. It is still the poller doing the work
-and the result still arrives through the store — the button only removes the
-wait. Two guards keep it from becoming a flood:
-
-- **Throttled per device** by `manualCollectMinIntervalSeconds` (default 15s).
-  Too soon returns `429` with a `Retry-After` header.
-- **Deduplicated** — concurrent requests, and the scheduled cycle itself, share
-  one in-flight poll.
+`POST /api/snmp/devices/:id/collect` (operator) stores a command for the
+standalone SNMP service. It does not contact the device from Express. The
+service command queue deduplicates pending requests, and a run polls the enabled
+fleet before writing the new snapshots.
 
 Retention beyond an hour belongs in a time-series store (see ARCHITECTURE.md §5)
 rather than in this window; the sample shape is already the right handoff point.
@@ -203,5 +197,5 @@ rather than in this window; the sample shape is already the right handoff point.
 | Object shows "The agent returned no value" | The agent does not implement that OID. |
 | A walk returns fewer rows than expected | The walk row limit trimmed it; raise it in Settings. |
 
-`POST /api/snmp/devices/:id/test` returns the same message the UI shows, which
-makes it easy to check from the server with `curl` while debugging.
+Use **Poll now** and inspect the stored error on the device page when debugging;
+the API deliberately has no direct SNMP test path.

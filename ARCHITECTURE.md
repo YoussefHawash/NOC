@@ -17,13 +17,13 @@ Browser (React SPA) --> API/control plane (Node + Express) --> Entra ID
         ^
         | results, heartbeats, run history
         |
-Isolated Python runner (24/7) --> services/scripts/*.py --> monitored systems
+Isolated runner (24/7) --> one-shot collector scripts --> monitored systems
 ```
 
-The API owns authentication and the control interface. The Python runner owns
-scheduling and collection. They share durable state, but they do not share a
-process: restarting or redeploying the web tier does not interrupt the data
-plane. The browser holds no tokens and no secrets.
+The API owns authentication, configuration, and stored-data reads. The Python
+runner owns scheduling and launches one-shot TypeScript collectors in separate
+processes. They share durable state, but collection never runs inside an HTTP
+request. The browser holds no tokens and no secrets.
 
 **Reads and collection are separate paths.** A service runs on its own interval
 and writes what it found; the API serves pages from what was written. A dashboard
@@ -242,9 +242,8 @@ tab a multiplier on traffic to the monitored fleet, and it meant a restart
 erased the state of the whole network. Now:
 
 - **Browser traffic never becomes fleet traffic.** Read endpoints serve stored
-  data. The one exception, `POST …/collect`, is throttled per subject by
-  `manualCollectMinIntervalSeconds` and deduplicated against any in-flight poll,
-  so a refresh loop costs the device nothing.
+  data. `POST …/collect` only adds a durable command; the standalone runner
+  claims it and launches the collector outside the HTTP request.
 - **A restart is not an outage of knowledge.** Pollers rehydrate from the store
   at boot. A snapshot older than the retention window is dropped rather than
   replayed — stale is not current, and an NOC that shows one as the other is
@@ -256,8 +255,8 @@ erased the state of the whole network. Now:
 
 ### 5.2 The service control plane
 
-Every Python script registers one durable service definition. The runner, API,
-and dashboard share this compact interface:
+Every catalog wrapper registers one durable service definition for its
+standalone collector. The runner, API, and dashboard share this compact interface:
 
 | Record | Owner | Purpose |
 | --- | --- | --- |

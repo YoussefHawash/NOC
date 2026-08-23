@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import type { CollectorSeriesResponse } from '@noc/shared';
+import type { ServiceControlRepository } from '@noc/db';
 import { requireAuth, requireRole } from '../auth/middleware.js';
-import { ManualCollectThrottledError } from '../collectors/store.js';
 import type { SettingsService } from '../settings/service.js';
 import type { UcmService } from './service.js';
 import { UcmNotFoundError } from './service.js';
@@ -30,7 +30,11 @@ const inputSchema = z.object({
   verifyTls: z.boolean().optional(),
 }).strict();
 
-export function createUcmRouter(settings: SettingsService, ucm: UcmService): Router {
+export function createUcmRouter(
+  settings: SettingsService,
+  ucm: UcmService,
+  services: ServiceControlRepository,
+): Router {
   const router = Router();
   router.use(requireAuth);
   router.use(async (_req, res, next) => {
@@ -133,27 +137,23 @@ export function createUcmRouter(settings: SettingsService, ucm: UcmService): Rou
     }
   });
 
-  /**
-   * Refreshes one UCM now rather than waiting for the next cycle. Throttled per
-   * appliance so a refresh loop cannot turn into a burst of API calls.
-   */
+  /** Queues the standalone collector; this API process never calls a UCM. */
   router.post('/appliances/:id/collect', requireRole('operator'), async (req, res, next) => {
     try {
-      res.json({ status: await ucm.collectNow(req.params.id ?? '') });
+      if (!(await ucm.get(req.params.id ?? ''))) {
+        return res.status(404).json({ error: 'not_found', message: 'UCM not found' });
+      }
+      const service = await services.get('ucm');
+      if (!service?.enabled) {
+        return res.status(409).json({
+          error: 'service_disabled',
+          message: 'Enable UCM Fleet on the Services page before requesting a run',
+        });
+      }
+      const commandId = await services.requestRun('ucm', req.user!.email || req.user!.id);
+      if (!commandId) return res.status(503).json({ error: 'service_unavailable', message: 'UCM service is not registered' });
+      res.status(202).json({ commandId, message: 'UCM collection queued' });
     } catch (error) {
-      if (error instanceof UcmNotFoundError) {
-        return res.status(404).json({ error: 'not_found', message: error.message });
-      }
-      if (error instanceof ManualCollectThrottledError) {
-        return res
-          .set('Retry-After', String(error.retryAfterSeconds))
-          .status(429)
-          .json({
-            error: 'too_soon',
-            message: `This UCM was just refreshed. Try again in ${error.retryAfterSeconds}s.`,
-            retryAfterSeconds: error.retryAfterSeconds,
-          });
-      }
       next(error);
     }
   });

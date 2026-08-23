@@ -24,8 +24,7 @@ import type {
 } from '@noc/shared';
 
 /**
- * The SNMP manager. It runs inside the API server — the portal polls devices
- * itself, so there is no separate collector to install anywhere. Nothing here
+ * The SNMP manager used by the standalone collector script. Nothing here
  * touches storage or Express: give it a target and it speaks SNMP.
  */
 

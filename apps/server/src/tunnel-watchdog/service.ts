@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { AuditRepository, TunnelWatchdogRepository } from '@noc/db';
+import type { AuditRepository, ServiceControlRepository, TunnelWatchdogRepository } from '@noc/db';
 import type {
   CollectorSample,
   TunnelHistoryState,
@@ -27,7 +27,6 @@ interface WatchdogSettings {
   failuresBeforeDown: number;
   degradedLatencyMs: number;
   retentionSeconds: number;
-  manualCollectMinIntervalSeconds: number;
 }
 
 /**
@@ -82,17 +81,14 @@ export class TunnelWatchdogService {
   private readonly gatewayStatuses = new Map<string, TunnelWatchdogStatus>();
   private readonly probeStatuses = new Map<string, TunnelProbeStatus>();
   private readonly pollsInFlight = new Map<string, Promise<TunnelWatchdogStatus>>();
-  private timer: NodeJS.Timeout | null = null;
   private cycleInFlight = false;
-  private stopped = false;
-  private lastRunAt: string | null = null;
-  private nextRunAt: string | null = null;
 
   constructor(
     private readonly repo: TunnelWatchdogRepository,
     private readonly settings: SettingsService,
     private readonly audit: AuditRepository,
     private readonly store: CollectorStore<TunnelSnapshot>,
+    private readonly services: ServiceControlRepository,
   ) {}
 
   async init(): Promise<void> {
@@ -102,23 +98,21 @@ export class TunnelWatchdogService {
       this.gatewayStatuses.set(tunnelId, snapshot.gateway);
       for (const probe of snapshot.probes) this.probeStatuses.set(probe.probeId, probe);
     }
-    this.schedule(Math.min(3, config.pollIntervalSeconds));
   }
 
   stop(): void {
-    this.stopped = true;
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
     void this.store.flush().catch((error) => {
       logger.error({ err: error }, 'Failed to flush the Tunnel Watchdog collector store');
     });
   }
 
   async response(): Promise<TunnelWatchdogResponse> {
-    const [tunnels, config, running] = await Promise.all([
+    await this.refreshStoredStatuses();
+    const [tunnels, config, enabled, service] = await Promise.all([
       this.repo.listTunnels(),
       this.readSettings(),
       this.settings.isEnabled(FEATURE_ID),
+      this.services.get(FEATURE_ID),
     ]);
     const since = new Date(Date.now() - HISTORY_DAYS * 24 * 60 * 60 * 1000).toISOString();
     const history = await this.repo.getAllHistory(since);
@@ -154,10 +148,11 @@ export class TunnelWatchdogService {
       probeStatuses,
       history,
       poller: {
-        running,
-        intervalSeconds: config.pollIntervalSeconds,
-        lastRunAt: this.lastRunAt,
-        nextRunAt: running ? this.nextRunAt : null,
+        running: enabled && Boolean(service?.enabled) && service?.executionMode === 'scheduled',
+        executionMode: service?.executionMode ?? 'on_demand',
+        intervalSeconds: service?.intervalSeconds ?? config.pollIntervalSeconds,
+        lastRunAt: service?.lastFinishedAt ?? null,
+        nextRunAt: service?.nextRunAt ?? null,
       },
     };
   }
@@ -176,7 +171,6 @@ export class TunnelWatchdogService {
     };
     await this.repo.putTunnel(tunnel);
     await this.recordTunnelAudit('tunnel-watchdog.create', tunnel, actor);
-    if (tunnel.enabled) this.pollSoon(tunnel.id, 'Initial tunnel checks failed');
     return tunnel;
   }
 
@@ -192,9 +186,6 @@ export class TunnelWatchdogService {
     };
     await this.repo.putTunnel(tunnel);
     await this.recordTunnelAudit('tunnel-watchdog.update', tunnel, actor);
-    if (tunnel.enabled && (!current.enabled || current.firewallIp !== tunnel.firewallIp)) {
-      this.pollSoon(id, 'Tunnel checks after update failed');
-    }
     return tunnel;
   }
 
@@ -227,7 +218,6 @@ export class TunnelWatchdogService {
     };
     await this.repo.putTunnel({ ...tunnel, probes: [...tunnel.probes, probe], updatedAt: now });
     await this.recordProbeAudit('tunnel-watchdog.probe.create', tunnel, probe, actor);
-    if (tunnel.enabled && probe.enabled) this.pollSoon(tunnel.id, 'Tunnel checks after adding a probe failed');
     return probe;
   }
 
@@ -256,7 +246,6 @@ export class TunnelWatchdogService {
     });
     if (!probe.enabled) this.probeStatuses.delete(probe.id);
     await this.recordProbeAudit('tunnel-watchdog.probe.update', tunnel, probe, actor);
-    if (tunnel.enabled) this.pollSoon(tunnel.id, 'Tunnel checks after updating a probe failed');
     return probe;
   }
 
@@ -271,21 +260,7 @@ export class TunnelWatchdogService {
     });
     this.probeStatuses.delete(probeId);
     await this.recordProbeAudit('tunnel-watchdog.probe.delete', tunnel, probe, actor);
-    if (tunnel.enabled) this.pollSoon(tunnel.id, 'Tunnel checks after removing a probe failed');
     return true;
-  }
-
-  /**
-   * Runs one round of checks now instead of waiting for the next cycle — the
-   * manual refresh behind the "Check now" button. Throttled per tunnel, and
-   * shared with any round already in flight.
-   */
-  async collectNow(id: string): Promise<TunnelWatchdogStatus> {
-    const tunnel = await this.requireTunnel(id);
-    if (!tunnel.enabled) return pausedStatus(id);
-    const config = await this.readSettings();
-    this.store.claimManualRun(id, config.manualCollectMinIntervalSeconds);
-    return this.pollOnce(tunnel, config);
   }
 
   /** The retained per-check sample window for one tunnel, oldest first. */
@@ -295,54 +270,54 @@ export class TunnelWatchdogService {
     intervalSeconds: number;
   }> {
     await this.requireTunnel(tunnelId);
-    const config = await this.readSettings();
+    const [config, service] = await Promise.all([
+      this.readSettings(),
+      this.services.get(FEATURE_ID),
+    ]);
     const window = Math.min(windowSeconds ?? config.retentionSeconds, config.retentionSeconds);
     return {
       samples: await this.store.series(tunnelId, window),
       retentionSeconds: config.retentionSeconds,
-      intervalSeconds: config.pollIntervalSeconds,
+      intervalSeconds: service?.intervalSeconds ?? config.pollIntervalSeconds,
     };
   }
 
-  private schedule(seconds: number): void {
-    if (this.stopped) return;
-    this.timer = setTimeout(() => void this.tick(), Math.max(1, seconds) * 1000);
-    this.timer.unref();
-    this.nextRunAt = new Date(Date.now() + seconds * 1000).toISOString();
-  }
-
-  private async tick(): Promise<void> {
-    this.timer = null;
-    let intervalSeconds = 60;
-    try {
-      const config = await this.readSettings();
-      intervalSeconds = config.pollIntervalSeconds;
-      if (await this.settings.isEnabled(FEATURE_ID)) await this.runCycle(config);
-    } catch (error) {
-      logger.error({ err: error }, 'Tunnel Watchdog cycle failed');
-    } finally {
-      this.schedule(intervalSeconds);
+  async refreshStoredStatuses(): Promise<void> {
+    const config = await this.readSettings();
+    const stored = await this.store.hydrate(config.retentionSeconds);
+    this.statuses.clear();
+    this.gatewayStatuses.clear();
+    this.probeStatuses.clear();
+    for (const [tunnelId, snapshot] of stored) {
+      this.statuses.set(tunnelId, snapshot.status);
+      this.gatewayStatuses.set(tunnelId, snapshot.gateway);
+      for (const probe of snapshot.probes) this.probeStatuses.set(probe.probeId, probe);
     }
   }
 
-  private async runCycle(config: WatchdogSettings): Promise<void> {
+  async runServiceCycle(): Promise<Record<string, unknown>> {
+    if (!(await this.settings.isEnabled(FEATURE_ID))) {
+      return { skipped: 'feature disabled', tunnels: 0 };
+    }
+    const config = await this.readSettings();
     if (this.cycleInFlight) {
-      logger.warn('Tunnel Watchdog cycle still running; skipping this interval');
-      return;
+      return { skipped: 'cycle already running', tunnels: 0 };
     }
     this.cycleInFlight = true;
     const started = Date.now();
+    let up = 0;
     try {
       const tunnels = (await this.repo.listTunnels()).filter((tunnel) => tunnel.enabled);
       await mapLimit(tunnels, config.maxConcurrentPings, async (tunnel) => {
         try {
-          await this.pollOnce(tunnel, config);
+          const status = await this.pollOnce(tunnel, config);
+          if (status.state === 'up') up += 1;
         } catch (error) {
           logger.error({ err: error, tunnelId: tunnel.id }, 'Tunnel checks failed');
         }
       });
-      this.lastRunAt = new Date().toISOString();
       logger.debug({ tunnels: tunnels.length, durationMs: Date.now() - started }, 'Tunnel Watchdog cycle complete');
+      return { tunnels: tunnels.length, up, durationMs: Date.now() - started };
     } finally {
       this.cycleInFlight = false;
     }
@@ -444,24 +419,6 @@ export class TunnelWatchdogService {
     };
   }
 
-  /**
-   * A configuration change gets one immediate check so the operator sees the
-   * result of what they just saved. It deliberately skips the manual-collect
-   * throttle: this is a consequence of a write, not a refresh button.
-   */
-  private pollSoon(tunnelId: string, message: string): void {
-    const active = this.pollsInFlight.get(tunnelId);
-    void (active ? active.catch(() => undefined) : Promise.resolve())
-      .then(async () => {
-        const tunnel = await this.requireTunnel(tunnelId);
-        if (!tunnel.enabled) return;
-        await this.pollOnce(tunnel, await this.readSettings());
-      })
-      .catch((error) => {
-        logger.error({ err: error, tunnelId }, message);
-      });
-  }
-
   private async requireTunnel(id: string): Promise<TunnelWatchdog> {
     const tunnel = await this.repo.getTunnel(id);
     if (!tunnel) throw new TunnelNotFoundError();
@@ -481,7 +438,6 @@ export class TunnelWatchdogService {
       failuresBeforeDown: number('failuresBeforeDown', 2),
       degradedLatencyMs: number('degradedLatencyMs', 250),
       retentionSeconds: number('retentionSeconds', 3600),
-      manualCollectMinIntervalSeconds: number('manualCollectMinIntervalSeconds', 15),
     };
   }
 

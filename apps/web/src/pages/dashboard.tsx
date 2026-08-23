@@ -327,7 +327,7 @@ export function DashboardPage() {
     <div className="space-y-6">
       <PageHeader
         title="Services"
-        description="Choose whether each Python script runs on a schedule or only when called through the API."
+        description="Choose whether each standalone collector runs on a schedule or only when called through the API."
         actions={
           <Button
             variant="outline"
@@ -378,7 +378,7 @@ export function DashboardPage() {
         <EmptyState
           icon="Database"
           title="Start the service runner"
-          description="No Python services are registered yet. Start `python -m services` from the repository root; they will appear here automatically."
+          description="No collectors are registered yet. Start `python -m services` from the repository root; they will appear here automatically."
         />
       ) : (
         <>

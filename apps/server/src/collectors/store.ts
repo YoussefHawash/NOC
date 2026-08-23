@@ -2,28 +2,13 @@ import type { CollectorRepository } from '@noc/db';
 import type { CollectorSample, SnmpVarbind } from '@noc/shared';
 
 /**
- * Raised when an operator asks for a collection sooner than the feature's
- * `manualCollectMinIntervalSeconds` allows. Routes turn this into a 429.
- */
-export class ManualCollectThrottledError extends Error {
-  constructor(readonly retryAfterSeconds: number) {
-    super(`Another collection can be requested in ${retryAfterSeconds}s`);
-    this.name = 'ManualCollectThrottledError';
-  }
-}
-
-/**
  * The window every poller writes into and every read endpoint serves from.
  *
  * The browser cannot reach a monitored device by asking for data: pages read
- * the stored snapshot and the stored series. The one path that still touches
- * the fleet on demand — the "Collect now" button — goes through
- * `claimManualRun`, which is throttled per subject, so a refresh loop or a
- * dozen open tabs cost the device nothing.
+ * the stored snapshot and the stored series. On-demand buttons only enqueue a
+ * durable command for the standalone runner.
  */
 export class CollectorStore<TSnapshot> {
-  private readonly lastManualRunAt = new Map<string, number>();
-
   constructor(private readonly repo: CollectorRepository<TSnapshot>) {}
 
   /**
@@ -62,7 +47,6 @@ export class CollectorStore<TSnapshot> {
   }
 
   async forget(subjectId: string): Promise<void> {
-    this.lastManualRunAt.delete(subjectId);
     await this.repo.forget(subjectId);
   }
 
@@ -70,22 +54,6 @@ export class CollectorStore<TSnapshot> {
     return this.repo.flush();
   }
 
-  /**
-   * Reserves the right to run one on-demand collection for `subjectId`.
-   * The reservation is taken before the poll runs, not after it succeeds —
-   * a device that is timing out is exactly the one that must not be hammered.
-   */
-  claimManualRun(subjectId: string, minIntervalSeconds: number): void {
-    const previous = this.lastManualRunAt.get(subjectId);
-    const now = Date.now();
-    if (previous !== undefined) {
-      const elapsedSeconds = (now - previous) / 1000;
-      if (elapsedSeconds < minIntervalSeconds) {
-        throw new ManualCollectThrottledError(Math.ceil(minIntervalSeconds - elapsedSeconds));
-      }
-    }
-    this.lastManualRunAt.set(subjectId, now);
-  }
 }
 
 function sinceIso(windowSeconds: number): string {

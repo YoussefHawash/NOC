@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Loader2, Plus, RefreshCw, Trash2, Wifi } from 'lucide-react';
+import { ArrowLeft, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import type {
   SnmpDeviceDetailResponse,
@@ -88,7 +88,7 @@ export function SnmpDevicePage() {
 
   const { data: mibs } = useMibModules();
   const [editing, setEditing] = useState(false);
-  const [busy, setBusy] = useState<'poll' | 'test' | null>(null);
+  const [busy, setBusy] = useState<'poll' | null>(null);
   const [moduleId, setModuleId] = useState<string>('');
   const [manual, setManual] = useState<{ label: string; oid: string; mode: 'scalar' | 'walk' }>({
     label: '',
@@ -112,25 +112,10 @@ export function SnmpDevicePage() {
   async function collectNow() {
     setBusy('poll');
     try {
-      const { status } = await api.collectSnmpDevice(deviceId);
-      await refresh();
-      if (status.state === 'ok') toast.success(`Collected in ${status.latencyMs}ms`);
-      else toast.error(status.error ?? 'The device did not answer');
+      await api.collectSnmpDevice(deviceId);
+      toast.success('SNMP collection queued; this page will update from stored results');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Poll failed');
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function test() {
-    setBusy('test');
-    try {
-      const result = await api.testSnmpDevice(deviceId);
-      if (result.ok) toast.success(result.message);
-      else toast.error(result.message);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Test failed');
     } finally {
       setBusy(null);
     }
@@ -243,16 +228,10 @@ export function SnmpDevicePage() {
         actions={
           <>
             {canPoll ? (
-              <>
-                <Button variant="outline" onClick={() => void test()} disabled={busy !== null}>
-                  {busy === 'test' ? <Loader2 className="animate-spin" /> : <Wifi />}
-                  Test
-                </Button>
-                <Button onClick={() => void collectNow()} disabled={busy !== null}>
-                  {busy === 'poll' ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-                  Poll now
-                </Button>
-              </>
+              <Button onClick={() => void collectNow()} disabled={busy !== null}>
+                {busy === 'poll' ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+                Poll now
+              </Button>
             ) : null}
             {canEdit ? (
               <Button variant="outline" onClick={() => setEditing((value) => !value)}>

@@ -83,7 +83,7 @@ class PostgresStoreConcurrencyTest(unittest.TestCase):
             self.assertTrue(connection.transaction_started.wait(timeout=1))
             finish = executor.submit(
                 store.finish_run,
-                "fleet-inventory",
+                "ucm",
                 "run-id",
                 None,
                 60,

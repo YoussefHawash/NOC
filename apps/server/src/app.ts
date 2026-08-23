@@ -64,9 +64,9 @@ export function createApp(
   api.use('/auth', createAuthRouter());
   api.use('/settings', createSettingsRouter(settings));
   api.use('/branches', createBranchesRouter(settings, branches));
-  api.use('/snmp', createSnmpRouter(snmp));
-  api.use('/tunnel-watchdog', createTunnelWatchdogRouter(settings, watchdog));
-  api.use('/ucm', createUcmRouter(settings, ucm));
+  api.use('/snmp', createSnmpRouter(snmp, services));
+  api.use('/tunnel-watchdog', createTunnelWatchdogRouter(settings, watchdog, services));
+  api.use('/ucm', createUcmRouter(settings, ucm, services));
   api.use('/voice-quality', createVoiceQualityRouter(settings, voiceQuality));
   api.use('/services', createServicesRouter(services, audit));
   mountFeatureRouters(api, settings);

@@ -71,12 +71,20 @@ async function main(): Promise<void> {
 
   const encryptionKey = parseEncryptionKey(env.SETTINGS_ENCRYPTION_KEY);
   const settings = new SettingsService(settingsRepo, auditRepo, encryptionKey);
-  const snmp = new SnmpService(snmpRepo, settings, auditRepo, encryptionKey, new CollectorStore(snmpSamples));
+  const snmp = new SnmpService(
+    snmpRepo,
+    settings,
+    auditRepo,
+    encryptionKey,
+    new CollectorStore(snmpSamples),
+    servicesRepo,
+  );
   const watchdog = new TunnelWatchdogService(
     watchdogRepo,
     settings,
     auditRepo,
     new CollectorStore(watchdogSamples),
+    servicesRepo,
   );
   const ucm = new UcmService(
     ucmRepo,
@@ -85,6 +93,7 @@ async function main(): Promise<void> {
     encryptionKey,
     watchdog,
     new CollectorStore(ucmSamples),
+    servicesRepo,
   );
   await Promise.all([snmp.init(), watchdog.init(), ucm.init()]);
 

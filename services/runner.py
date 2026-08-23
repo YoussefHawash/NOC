@@ -59,7 +59,7 @@ def due(service: dict[str, object]) -> bool:
 class Runner:
     def __init__(self, store: Store):
         self._store = store
-        self._context = ServiceContext(store)
+        self._context = ServiceContext(store, Path(__file__).resolve().parent.parent)
         self._specs = {service.id: service for service in SERVICES}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._manual_commands: dict[str, str] = {}

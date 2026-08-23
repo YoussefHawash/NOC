@@ -138,13 +138,8 @@ export function SnmpMonitoringPage() {
   async function collectNow(device: SnmpDevice) {
     setPollingId(device.id);
     try {
-      const { status } = await api.collectSnmpDevice(device.id);
-      await refresh();
-      toast[status.state === 'ok' ? 'success' : 'error'](
-        status.state === 'ok'
-          ? `${device.name} answered in ${status.latencyMs}ms`
-          : `${device.name}: ${status.error ?? 'no answer'}`,
-      );
+      await api.collectSnmpDevice(device.id);
+      toast.success(`SNMP collection queued; ${device.name} will update from stored results`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not reach the device');
     } finally {
@@ -190,12 +185,11 @@ export function SnmpMonitoringPage() {
       {data && !data.poller.running ? (
         <Alert>
           <Pause className="size-4" />
-          <AlertTitle>Polling is paused</AlertTitle>
+          <AlertTitle>{data.poller.executionMode === 'on_demand' ? 'SNMP runs on demand' : 'Polling is paused'}</AlertTitle>
           <AlertDescription>
-            SNMP monitoring is switched off, so nothing is being collected. Devices below show their last
-            known state.{' '}
-            <Link to="/settings#snmp-monitoring" className="text-primary underline underline-offset-4">
-              Enable it in Settings
+            Devices below show their last stored state.{' '}
+            <Link to="/" className="text-primary underline underline-offset-4">
+              Manage the standalone service
             </Link>
             .
           </AlertDescription>
@@ -233,7 +227,7 @@ export function SnmpMonitoringPage() {
             <p className="text-right text-xs text-muted-foreground">
               {data.poller.running
                 ? `Polling every ${data.poller.intervalSeconds}s · last cycle ${formatRelative(data.poller.lastRunAt)}`
-                : 'Poller stopped'}
+                : data.poller.executionMode === 'on_demand' ? 'On demand' : 'Poller stopped'}
             </p>
           ) : null}
 

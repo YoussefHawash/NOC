@@ -11,6 +11,8 @@ class ServiceContext(Protocol):
 
     async def database_health(self) -> dict[str, object]: ...
 
+    async def run_script(self, script: str) -> dict[str, object]: ...
+
 
 Collect = Callable[[ServiceContext], Awaitable[dict[str, object]]]
 

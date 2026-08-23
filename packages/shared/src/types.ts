@@ -471,6 +471,7 @@ export interface TunnelProbeStatus {
 
 export interface TunnelWatchdogPollerInfo {
   running: boolean;
+  executionMode: ServiceExecutionMode;
   intervalSeconds: number;
   lastRunAt: string | null;
   nextRunAt: string | null;
@@ -555,6 +556,7 @@ export interface UcmApplianceStatus {
 
 export interface UcmPollerInfo {
   running: boolean;
+  executionMode: ServiceExecutionMode;
   intervalSeconds: number;
   lastRunAt: string | null;
   nextRunAt: string | null;
@@ -712,6 +714,7 @@ export interface SnmpDeviceStatus {
 export interface SnmpPollerInfo {
   /** False when the feature is disabled — the UI says so rather than looking healthy. */
   running: boolean;
+  executionMode: ServiceExecutionMode;
   intervalSeconds: number;
   lastRunAt: string | null;
   nextRunAt: string | null;

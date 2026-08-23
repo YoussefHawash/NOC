@@ -291,17 +291,6 @@ export const FEATURES: FeatureManifest[] = [
     },
     settings: [
       {
-        key: 'pollIntervalSeconds',
-        label: 'Ping interval',
-        type: 'duration',
-        description: 'How often the API server pings every enabled firewall.',
-        defaultValue: 60,
-        min: 10,
-        max: 3600,
-        required: true,
-        group: 'Polling',
-      },
-      {
         key: 'timeoutSeconds',
         label: 'Ping timeout',
         type: 'duration',
@@ -354,17 +343,6 @@ export const FEATURES: FeatureManifest[] = [
         required: true,
         group: 'History',
       },
-      {
-        key: 'manualCollectMinIntervalSeconds',
-        label: 'Minimum gap between manual collections',
-        type: 'duration',
-        description:
-          'Shortest time between two operator-triggered "Collect now" runs for the same tunnel. The portal reads from the stored window, so this only limits the button — it stops a refresh from becoming a flood.',
-        defaultValue: 15,
-        min: 5,
-        max: 3600,
-        group: 'History',
-      },
     ],
   }),
 
@@ -384,17 +362,6 @@ export const FEATURES: FeatureManifest[] = [
       section: 'operations',
     },
     settings: [
-      {
-        key: 'pollIntervalSeconds',
-        label: 'UCM refresh interval',
-        type: 'duration',
-        description: 'How often the API server refreshes every enabled UCM.',
-        defaultValue: 60,
-        min: 15,
-        max: 3600,
-        required: true,
-        group: 'Polling',
-      },
       {
         key: 'timeoutSeconds',
         label: 'Request timeout',
@@ -425,17 +392,6 @@ export const FEATURES: FeatureManifest[] = [
         min: 300,
         max: 86400,
         required: true,
-        group: 'History',
-      },
-      {
-        key: 'manualCollectMinIntervalSeconds',
-        label: 'Minimum gap between manual collections',
-        type: 'duration',
-        description:
-          'Shortest time between two operator-triggered "Collect now" runs for the same UCM. The portal reads from the stored window, so this only limits the button — it stops a refresh from becoming a flood.',
-        defaultValue: 15,
-        min: 5,
-        max: 3600,
         group: 'History',
       },
     ],
@@ -612,18 +568,6 @@ export const FEATURES: FeatureManifest[] = [
     nav: { path: '/snmp', label: 'SNMP Monitoring', icon: 'Router', order: 40, section: 'network' },
     settings: [
       {
-        key: 'pollIntervalSeconds',
-        label: 'Poll interval',
-        type: 'duration',
-        description:
-          'How often every enabled device is polled. Shorter intervals cost more CPU on the device than on this server — 60s suits most access switches.',
-        defaultValue: 60,
-        min: 10,
-        max: 86400,
-        required: true,
-        group: 'Polling',
-      },
-      {
         key: 'timeoutSeconds',
         label: 'Request timeout',
         type: 'duration',
@@ -706,17 +650,6 @@ export const FEATURES: FeatureManifest[] = [
         min: 300,
         max: 86400,
         required: true,
-        group: 'History',
-      },
-      {
-        key: 'manualCollectMinIntervalSeconds',
-        label: 'Minimum gap between manual collections',
-        type: 'duration',
-        description:
-          'Shortest time between two operator-triggered "Collect now" runs for the same device. The portal reads from the stored window, so this only limits the button — it stops a refresh from becoming a flood.',
-        defaultValue: 15,
-        min: 5,
-        max: 3600,
         group: 'History',
       },
       {

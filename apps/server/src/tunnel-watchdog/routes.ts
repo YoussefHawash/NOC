@@ -2,9 +2,9 @@ import { isIP } from 'node:net';
 import { Router } from 'express';
 import { z } from 'zod';
 import type { TunnelWatchdogService } from './service.js';
+import type { ServiceControlRepository } from '@noc/db';
 import { TunnelNotFoundError, TunnelProbeNotFoundError } from './service.js';
 import { requireAuth, requireRole } from '../auth/middleware.js';
-import { ManualCollectThrottledError } from '../collectors/store.js';
 import type { CollectorSeriesResponse } from '@noc/shared';
 import type { SettingsService } from '../settings/service.js';
 
@@ -56,6 +56,7 @@ const probeInputSchema = z
 export function createTunnelWatchdogRouter(
   settings: SettingsService,
   watchdog: TunnelWatchdogService,
+  services: ServiceControlRepository,
 ): Router {
   const router = Router();
   router.use(requireAuth);
@@ -242,27 +243,22 @@ export function createTunnelWatchdogRouter(
     }
   });
 
-  /**
-   * Runs the checks now rather than waiting for the next cycle. Throttled per
-   * tunnel so a refresh loop cannot turn into a ping flood.
-   */
+  /** Queues the standalone collector; this API process never pings a tunnel. */
   router.post('/tunnels/:id/collect', requireRole('operator'), async (req, res, next) => {
     try {
-      res.json({ status: await watchdog.collectNow(req.params.id ?? '') });
+      const tunnel = (await watchdog.response()).tunnels.find((item) => item.id === req.params.id);
+      if (!tunnel) return res.status(404).json({ error: 'not_found', message: 'Tunnel not found' });
+      const service = await services.get('tunnel-watchdog');
+      if (!service?.enabled) {
+        return res.status(409).json({
+          error: 'service_disabled',
+          message: 'Enable Tunnel Watchdog on the Services page before requesting a run',
+        });
+      }
+      const commandId = await services.requestRun('tunnel-watchdog', req.user!.email || req.user!.id);
+      if (!commandId) return res.status(503).json({ error: 'service_unavailable', message: 'Tunnel service is not registered' });
+      res.status(202).json({ commandId, message: 'Tunnel checks queued' });
     } catch (error) {
-      if (error instanceof TunnelNotFoundError) {
-        return res.status(404).json({ error: 'not_found', message: error.message });
-      }
-      if (error instanceof ManualCollectThrottledError) {
-        return res
-          .set('Retry-After', String(error.retryAfterSeconds))
-          .status(429)
-          .json({
-            error: 'too_soon',
-            message: `This tunnel was just checked. Try again in ${error.retryAfterSeconds}s.`,
-            retryAfterSeconds: error.retryAfterSeconds,
-          });
-      }
       next(error);
     }
   });

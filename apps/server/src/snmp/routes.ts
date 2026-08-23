@@ -17,7 +17,7 @@ import {
 } from '@noc/shared';
 import { requireAuth, requireRole } from '../auth/middleware.js';
 import { logger } from '../config/logger.js';
-import { ManualCollectThrottledError } from '../collectors/store.js';
+import type { ServiceControlRepository } from '@noc/db';
 import { MibParseError, mibModuleName } from './mib-library.js';
 import { STARTER_OBJECTS } from './presets.js';
 import { SnmpAgentInstallError, SnmpDeviceNotFoundError, type SnmpService } from './service.js';
@@ -99,13 +99,14 @@ function fieldErrors(error: z.ZodError): Record<string, string> {
   return details;
 }
 
-export function createSnmpRouter(snmp: SnmpService): Router {
+export function createSnmpRouter(snmp: SnmpService, services: ServiceControlRepository): Router {
   const router = Router();
   router.use(requireAuth);
 
   router.get('/', async (_req, res, next) => {
     try {
       const devices = await snmp.listDevices();
+      await snmp.refreshStoredStatuses();
       const payload: SnmpDevicesResponse = {
         devices,
         statuses: snmp.allStatuses(devices.map((device) => device.id)),
@@ -248,6 +249,7 @@ export function createSnmpRouter(snmp: SnmpService): Router {
     try {
       const device = await snmp.getDevice(req.params.id ?? '');
       if (!device) return res.status(404).json({ error: 'not_found', message: 'Device not found' });
+      await snmp.refreshStoredStatuses();
       const payload: SnmpDeviceDetailResponse = {
         device,
         status: snmp.statusFor(device.id),
@@ -347,44 +349,23 @@ export function createSnmpRouter(snmp: SnmpService): Router {
     }
   });
 
-  /**
-   * Runs a collection now rather than waiting for the next cycle. This is the
-   * only path from the browser that reaches a device, and it is throttled per
-   * device so a refresh loop cannot turn into a flood.
-   */
+  /** Queues the standalone collector; this API process never contacts a device. */
   router.post('/devices/:id/collect', requireRole('operator'), async (req, res, next) => {
     try {
-      res.json({ status: await snmp.collectNow(req.params.id ?? '') });
-    } catch (error) {
-      if (error instanceof ManualCollectThrottledError) {
-        return res
-          .set('Retry-After', String(error.retryAfterSeconds))
-          .status(429)
-          .json({
-            error: 'too_soon',
-            message: `This device was just collected. Try again in ${error.retryAfterSeconds}s.`,
-            retryAfterSeconds: error.retryAfterSeconds,
-          });
+      if (!(await snmp.getDevice(req.params.id ?? ''))) {
+        return res.status(404).json({ error: 'not_found', message: 'Device not found' });
       }
-      next(error);
-    }
-  });
-
-  router.post('/devices/:id/test', requireRole('operator'), async (req, res, next) => {
-    try {
-      const result = await snmp.probe(req.params.id ?? '');
-      res.json(result);
-    } catch (error) {
-      if (error instanceof ManualCollectThrottledError) {
-        return res
-          .set('Retry-After', String(error.retryAfterSeconds))
-          .status(429)
-          .json({
-            error: 'too_soon',
-            message: `This device was just tested. Try again in ${error.retryAfterSeconds}s.`,
-            retryAfterSeconds: error.retryAfterSeconds,
-          });
+      const service = await services.get('snmp-monitoring');
+      if (!service?.enabled) {
+        return res.status(409).json({
+          error: 'service_disabled',
+          message: 'Enable SNMP Monitoring on the Services page before requesting a run',
+        });
       }
+      const commandId = await services.requestRun('snmp-monitoring', req.user!.email || req.user!.id);
+      if (!commandId) return res.status(503).json({ error: 'service_unavailable', message: 'SNMP service is not registered' });
+      res.status(202).json({ commandId, message: 'SNMP collection queued' });
+    } catch (error) {
       next(error);
     }
   });

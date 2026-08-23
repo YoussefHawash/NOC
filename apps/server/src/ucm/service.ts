@@ -3,6 +3,7 @@ import {
   decryptSecret,
   encryptSecret,
   type AuditRepository,
+  type ServiceControlRepository,
   type UcmApplianceRecord,
   type UcmRepository,
 } from '@noc/db';
@@ -26,7 +27,6 @@ interface PollSettings {
   timeoutSeconds: number;
   maxConcurrentPolls: number;
   retentionSeconds: number;
-  manualCollectMinIntervalSeconds: number;
 }
 
 export class UcmNotFoundError extends Error {
@@ -39,11 +39,7 @@ export class UcmNotFoundError extends Error {
 export class UcmService {
   private readonly statuses = new Map<string, UcmApplianceStatus>();
   private readonly pollsInFlight = new Map<string, Promise<UcmApplianceStatus>>();
-  private timer: NodeJS.Timeout | null = null;
   private cycleInFlight = false;
-  private stopped = false;
-  private lastRunAt: string | null = null;
-  private nextRunAt: string | null = null;
 
   constructor(
     private readonly repo: UcmRepository,
@@ -52,6 +48,7 @@ export class UcmService {
     private readonly encryptionKey: Buffer,
     private readonly watchdog: TunnelWatchdogService,
     private readonly store: CollectorStore<UcmApplianceStatus>,
+    private readonly services: ServiceControlRepository,
   ) {}
 
   async init(): Promise<void> {
@@ -59,23 +56,21 @@ export class UcmService {
     for (const [ucmId, status] of await this.store.hydrate(config.retentionSeconds)) {
       this.statuses.set(ucmId, status);
     }
-    this.schedule(Math.min(5, config.pollIntervalSeconds));
   }
 
   stop(): void {
-    this.stopped = true;
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
     void this.store.flush().catch((error) => {
       logger.error({ err: error }, 'Failed to flush the UCM collector store');
     });
   }
 
   async response(): Promise<UcmFleetResponse> {
-    const [records, config, running, tunnelResponse] = await Promise.all([
+    await this.refreshStoredStatuses();
+    const [records, config, enabled, service, tunnelResponse] = await Promise.all([
       this.repo.list(),
       this.readSettings(),
       this.settings.isEnabled(FEATURE_ID),
+      this.services.get(FEATURE_ID),
       this.watchdog.response(),
     ]);
     const appliances = records.map(toWire);
@@ -93,10 +88,11 @@ export class UcmService {
       tunnels: tunnelResponse.tunnels,
       tunnelStatuses: tunnelResponse.statuses,
       poller: {
-        running,
-        intervalSeconds: config.pollIntervalSeconds,
-        lastRunAt: this.lastRunAt,
-        nextRunAt: running ? this.nextRunAt : null,
+        running: enabled && Boolean(service?.enabled) && service?.executionMode === 'scheduled',
+        executionMode: service?.executionMode ?? 'on_demand',
+        intervalSeconds: service?.intervalSeconds ?? config.pollIntervalSeconds,
+        lastRunAt: service?.lastFinishedAt ?? null,
+        nextRunAt: service?.nextRunAt ?? null,
       },
     };
   }
@@ -117,8 +113,12 @@ export class UcmService {
     };
     await this.repo.put(record);
     await this.record('ucm.appliance.create', record, actor);
-    if (record.enabled) this.pollSoon(record.id, 'Initial UCM poll failed');
     return toWire(record);
+  }
+
+  async get(id: string): Promise<UcmAppliance | null> {
+    const record = await this.repo.get(id);
+    return record ? toWire(record) : null;
   }
 
   async update(id: string, input: UcmApplianceInput, actor: string): Promise<UcmAppliance> {
@@ -137,7 +137,6 @@ export class UcmService {
     await this.repo.put(record);
     await this.record('ucm.appliance.update', record, actor);
     if (!record.enabled) this.statuses.delete(id);
-    else this.pollSoon(id, 'UCM poll after update failed');
     return toWire(record);
   }
 
@@ -153,19 +152,6 @@ export class UcmService {
     return deleted;
   }
 
-  /**
-   * Refreshes one UCM now instead of waiting for the next cycle — the manual
-   * refresh behind the "Refresh now" button. Throttled per appliance and shared
-   * with any poll already in flight.
-   */
-  async collectNow(id: string): Promise<UcmApplianceStatus> {
-    const record = await this.requireRecord(id);
-    if (!record.enabled) return disabledStatus(id);
-    const config = await this.readSettings();
-    this.store.claimManualRun(id, config.manualCollectMinIntervalSeconds);
-    return this.pollOnce(record, config);
-  }
-
   /** The retained sample window for one UCM, oldest first. */
   async history(ucmId: string, windowSeconds?: number): Promise<{
     samples: CollectorSample[];
@@ -173,49 +159,45 @@ export class UcmService {
     intervalSeconds: number;
   }> {
     await this.requireRecord(ucmId);
-    const config = await this.readSettings();
+    const [config, service] = await Promise.all([
+      this.readSettings(),
+      this.services.get(FEATURE_ID),
+    ]);
     const window = Math.min(windowSeconds ?? config.retentionSeconds, config.retentionSeconds);
     return {
       samples: await this.store.series(ucmId, window),
       retentionSeconds: config.retentionSeconds,
-      intervalSeconds: config.pollIntervalSeconds,
+      intervalSeconds: service?.intervalSeconds ?? config.pollIntervalSeconds,
     };
   }
 
-  private schedule(seconds: number): void {
-    if (this.stopped) return;
-    this.timer = setTimeout(() => void this.tick(), Math.max(1, seconds) * 1000);
-    this.timer.unref();
-    this.nextRunAt = new Date(Date.now() + seconds * 1000).toISOString();
+  async refreshStoredStatuses(): Promise<void> {
+    const config = await this.readSettings();
+    const stored = await this.store.hydrate(config.retentionSeconds);
+    this.statuses.clear();
+    for (const [ucmId, status] of stored) this.statuses.set(ucmId, status);
   }
 
-  private async tick(): Promise<void> {
-    this.timer = null;
-    let intervalSeconds = 60;
-    try {
-      const config = await this.readSettings();
-      intervalSeconds = config.pollIntervalSeconds;
-      if (await this.settings.isEnabled(FEATURE_ID)) await this.runCycle(config);
-    } catch (error) {
-      logger.error({ err: error }, 'UCM fleet cycle failed');
-    } finally {
-      this.schedule(intervalSeconds);
+  async runServiceCycle(): Promise<Record<string, unknown>> {
+    if (!(await this.settings.isEnabled(FEATURE_ID))) {
+      return { skipped: 'feature disabled', appliances: 0 };
     }
-  }
-
-  private async runCycle(config: PollSettings): Promise<void> {
-    if (this.cycleInFlight) return;
+    const config = await this.readSettings();
+    if (this.cycleInFlight) return { skipped: 'cycle already running', appliances: 0 };
     this.cycleInFlight = true;
+    const started = Date.now();
+    let online = 0;
     try {
       const records = (await this.repo.list()).filter((record) => record.enabled);
       await mapLimit(records, config.maxConcurrentPolls, async (record) => {
         try {
-          await this.pollOnce(record, config);
+          const status = await this.pollOnce(record, config);
+          if (status.state === 'online') online += 1;
         } catch (error) {
           logger.warn({ err: error, ucmId: record.id }, 'UCM poll failed');
         }
       });
-      this.lastRunAt = new Date().toISOString();
+      return { appliances: records.length, online, durationMs: Date.now() - started };
     } finally {
       this.cycleInFlight = false;
     }
@@ -308,19 +290,6 @@ export class UcmService {
     await this.store.record(status.ucmId, at, status, sample, config.retentionSeconds);
   }
 
-  /**
-   * A configuration change gets one immediate poll so the operator sees the
-   * result of what they just saved. It skips the manual-collect throttle: this
-   * is a consequence of a write, not a refresh button.
-   */
-  private pollSoon(id: string, message: string): void {
-    void (async () => {
-      const record = await this.requireRecord(id);
-      if (!record.enabled) return;
-      await this.pollOnce(record, await this.readSettings());
-    })().catch((error) => logger.warn({ err: error, ucmId: id }, message));
-  }
-
   private async requireRecord(id: string): Promise<UcmApplianceRecord> {
     const record = await this.repo.get(id);
     if (!record) throw new UcmNotFoundError();
@@ -338,7 +307,6 @@ export class UcmService {
       timeoutSeconds: number('timeoutSeconds', 8),
       maxConcurrentPolls: number('maxConcurrentPolls', 4),
       retentionSeconds: number('retentionSeconds', 3600),
-      manualCollectMinIntervalSeconds: number('manualCollectMinIntervalSeconds', 15),
     };
   }
 

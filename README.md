@@ -23,7 +23,8 @@ place — monitoring scripts can be added without coupling them to the web tier.
   overrides and an audit log.
 - **PostgreSQL + Prisma** — production persistence for settings, inventory,
   monitoring configuration and audit history, with JSON storage as the local fallback.
-- **Isolated Python services** — independently scheduled 24/7 scripts with
+- **Isolated collector services** — independently scheduled scripts, launched
+  outside the API process, with
   heartbeats, stored results, editable cycle times, run history, and “Run now.”
 - **shadcn/ui + Tailwind v4** design system, dark by default, light supported.
 
@@ -66,7 +67,7 @@ loaded. Once SSO works, remove `SUPERADMIN_PASSWORD` to disable local sign-in.
 ```
 apps/server   Express API — auth, settings, feature backends
 apps/web      React SPA — shell, sidebar, settings, feature pages
-services      Python data plane — schedules scripts and writes durable results
+services      Data plane — schedules standalone collectors and writes durable results
 packages/shared  types + the feature registry
 packages/db      persistence contracts, storage, encryption
 ```
